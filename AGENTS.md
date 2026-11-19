@@ -1,15 +1,16 @@
 # AI Agent Guidelines (`nikrun/sdk`)
 
-**Nikrun** is a zero-config, user-scope toolchain and developer ecosystem for **Free Pascal & Object Pascal**, organized across six repositories under `https://github.com/nikrun`:
+**Nikrun** is a zero-config, user-scope toolchain and developer ecosystem for **Free Pascal & Object Pascal**, organized across seven repositories under `https://github.com/nikrun`:
 
 1. **[`nikrun/sdk`](https://github.com/nikrun/sdk)** *(this repository)* — Portable Free Pascal SDK build pipeline, `versions.json`, `sdk-manifest.json` / `index.json` schemas, and nightly GitHub Releases (`latest`).
 2. **[`nikrun/cli`](https://github.com/nikrun/cli)** — Standalone `nik` CLI (`src/nik.*.pas`) and `nikrun-lsp-protocol` (`lsp-protocol/`).
 3. **[`nikrun/vscode`](https://github.com/nikrun/vscode)** — Official **Nikrun for VS Code** (`nikrun.vscode`) extension.
-4. **[`nikrun/web`](https://github.com/nikrun/web)** — Official `nikrun.dev` website, VitePress documentation, and CLI installer endpoints.
-5. **[`nikrun/brand`](https://github.com/nikrun/brand)** — Canonical vector marks, icons, favicons, and social preview cards.
-6. **[`nikrun/build-lib`](https://github.com/nikrun/build-lib)** — Shared PowerShell build, packaging, SBOM, and release automation library.
+4. **[`nikrun/github-setup-nik`](https://github.com/nikrun/github-setup-nik)** — Official GitHub Action installing `nik` in CI workflows.
+5. **[`nikrun/web`](https://github.com/nikrun/web)** — Official `nikrun.dev` website, VitePress documentation, and CLI installer endpoints.
+6. **[`nikrun/brand`](https://github.com/nikrun/brand)** — Canonical vector marks, icons, favicons, and social preview cards.
+7. **[`nikrun/build-lib`](https://github.com/nikrun/build-lib)** — Shared PowerShell build, packaging, SBOM, and release automation library.
 
-> *(Local multi-repo workspace)* Consult **`../docs/messaging.md`** for binding terminology (`Free Pascal` always with a space, **Nikrun** vs. **`nik`**) and the uniform README blueprint, and run `../docs/sync-ecosystem.ps1 -Check` after editing `README.md`.
+> *(Local multi-repo workspace)* Consult **`../internal-notes/messaging.md`** when present locally for binding terminology (`Free Pascal` always with a space, **Nikrun** vs. **`nik`**) and the uniform README blueprint.
 
 ---
 
