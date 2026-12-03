@@ -31,6 +31,11 @@ Run commands from the repository root (`pwsh` / Windows PowerShell):
 
 # Dry-run index.json and release-notes.md generation locally
 .\publish-release.ps1 -InputDir .\dist -Repository nikrun/sdk -DryRun
+
+# Test the index.json merge without GitHub access (runs in CI before the build matrix)
+.\test-publish-release.ps1
 ```
+
+- **Index history:** `index.json` keeps the newest `-KeepBuilds` (default 10) builds per FPC version and target triplet, because `nik.lock` pins a build by `gitCommit` and `sha256`. Do not drop older builds on rebuild. `builtAtUtc` must stay ISO 8601 UTC (`yyyy-MM-ddTHH:mm:ssZ`): `nik` picks the newest build by comparing it as text.
 
 > **Note:** `.\build.ps1` compiles Free Pascal from source and takes several minutes; only run a full compile when modifying the SDK build/packaging logic itself.

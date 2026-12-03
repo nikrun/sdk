@@ -60,6 +60,10 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Test index.json Merge
+        shell: pwsh
+        run: ./test-publish-release.ps1
+
       - name: Check Upstream Commits & Generate Matrix JSON
         id: set-matrix
         shell: pwsh

@@ -6,8 +6,13 @@
     Merges newly built nikrun-fpc-sdk-*.zip archives (reading sdk-manifest.json directly from each ZIP)
     with an existing index.json from GitHub Releases (or -ExistingIndexPath), writes the updated
     index.json and Markdown release notes (via format-release-notes.ps1), uploads assets via 'gh',
-    and removes superseded snapshot assets. Use -DryRun to test index and release-notes generation locally
+    and removes the assets of pruned builds. Use -DryRun to test index and release-notes generation locally
     without modifying GitHub Releases.
+
+    A new build does not replace older builds of the same FPC version and target triplet: index.json keeps
+    the newest -KeepBuilds builds (by builtAtUtc) of each version and triplet, so a build that nik.lock pins
+    stays installable after the next rebuild. Each archive name carries its commit, so its download URL stays
+    valid until the build is pruned. Only a rebuild of the same commit (same sdkId) replaces its entry.
 
 .EXAMPLE
     .\publish-release.ps1 -InputDir .\dist -Repository nikrun/sdk -DryRun
@@ -36,6 +41,14 @@ param(
 
     [Parameter()]
     [string]$NotesOutputPath = '',
+
+    # Builds kept per FPC version and target triplet. A branch is rebuilt only for a new upstream commit
+    # (nightly, or on a manual run), so 10 keeps a pin installable across the next nine rebuilds, about a
+    # week and a half of daily changes on main. With about 20 version/triplet pairs and two assets per
+    # build (.zip, .zip.sha256) the release stays near 400 assets.
+    [Parameter()]
+    [ValidateRange(1, 100)]
+    [int]$KeepBuilds = 10,
 
     [Parameter()]
     [switch]$RefreshNotesOnly,
@@ -94,6 +107,37 @@ function Get-PropValue {
         return $prop.Value
     }
     return $Default
+}
+
+# ISO 8601 UTC ('yyyy-MM-ddTHH:mm:ssZ'), the form nik compares builtAtUtc in as plain text. pwsh 7 turns
+# ISO strings into [DateTime] in ConvertFrom-Json, and casting that to [string] gives 'MM/dd/yyyy HH:mm:ss',
+# which older index.json files contain; both are read back here. A time without zone counts as UTC.
+function ConvertTo-IsoUtc {
+    param(
+        [Parameter()]
+        [object]$Value
+    )
+    if ($null -eq $Value) { return '' }
+    $utc = $null
+    if ($Value -is [DateTimeOffset]) {
+        $utc = $Value.UtcDateTime
+    } elseif ($Value -is [DateTime]) {
+        $utc = if ($Value.Kind -eq [DateTimeKind]::Unspecified) {
+            [DateTime]::SpecifyKind($Value, [DateTimeKind]::Utc)
+        } else {
+            $Value.ToUniversalTime()
+        }
+    } else {
+        $text = ([string]$Value).Trim()
+        if ($text -eq '') { return '' }
+        $parsed = [DateTimeOffset]::MinValue
+        $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal
+        if (-not [DateTimeOffset]::TryParse($text, [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) {
+            return $text
+        }
+        $utc = $parsed.UtcDateTime
+    }
+    return $utc.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
 }
 
 function Read-ZipManifestJson {
@@ -175,7 +219,7 @@ try {
                 if ([string]::IsNullOrWhiteSpace($gitCommitShortVal) -and $gitCommitVal.Length -ge 8) {
                     $gitCommitShortVal = $gitCommitVal.Substring(0, 8)
                 }
-                $gitCommitDateVal  = [string](Get-PropValue $entry 'gitCommitDate' '')
+                $gitCommitDateVal  = ConvertTo-IsoUtc (Get-PropValue $entry 'gitCommitDate' '')
                 $entrySdkId        = [string](Get-PropValue $entry 'sdkId' '')
 
                 $sdkMap[$entrySdkId] = [ordered]@{
@@ -189,7 +233,7 @@ try {
                     targetOs       = [string](Get-PropValue $entry 'targetOs' '')
                     targetCpu      = [string](Get-PropValue $entry 'targetCpu' '')
                     targetTriplet  = [string](Get-PropValue $entry 'targetTriplet' '')
-                    builtAtUtc     = [string](Get-PropValue $entry 'builtAtUtc' '')
+                    builtAtUtc     = ConvertTo-IsoUtc (Get-PropValue $entry 'builtAtUtc' '')
                     fileName       = [string](Get-PropValue $entry 'fileName' '')
                     sizeBytes      = [int64](Get-PropValue $entry 'sizeBytes' 0)
                     sha256         = [string](Get-PropValue $entry 'sha256' '')
@@ -235,26 +279,25 @@ if (-not $RefreshNotesOnly.IsPresent) {
         if ([string]::IsNullOrWhiteSpace($manifestShortSha) -and $manifestGitCommit.Length -ge 8) {
             $manifestShortSha = $manifestGitCommit.Substring(0, 8)
         }
-        $manifestCommitDate = [string](Get-PropValue $manifest 'gitCommitDate' '')
+        $manifestCommitDate = ConvertTo-IsoUtc (Get-PropValue $manifest 'gitCommitDate' '')
         $manifestTargetOs   = [string](Get-PropValue $manifest 'targetOs' '')
         $manifestTargetCpu  = [string](Get-PropValue $manifest 'targetCpu' '')
         $manifestTriplet    = [string](Get-PropValue $manifest 'targetTriplet' '')
-        $manifestBuiltAt    = [string](Get-PropValue $manifest 'builtAtUtc' '')
+        $manifestBuiltAt    = ConvertTo-IsoUtc (Get-PropValue $manifest 'builtAtUtc' '')
 
-        # Supersede previous snapshot for the same (gitRef, fpcVersion, targetTriplet)
-        foreach ($oldKey in @($sdkMap.Keys)) {
-            $old = $sdkMap[$oldKey]
-            $sameBranchVersionTarget = ($old.gitRef -eq $manifestGitRef) -and
-                                       ($old.fpcVersion -eq $manifestFpcVer) -and
-                                       ($old.targetTriplet -eq $manifestTriplet)
+        if ([string]::IsNullOrWhiteSpace($manifestSdkId)) {
+            throw "sdk-manifest.json in $($zip.Name) has no sdkId."
+        }
 
-            if ($sameBranchVersionTarget) {
-                if ($old.fileName -ne $zip.Name) {
-                    $supersededAssets.Add($old.fileName)
-                    $supersededAssets.Add("$($old.fileName).sha256")
-                }
-                $sdkMap.Remove($oldKey)
+        # Older builds of the same version and triplet stay; only a rebuild of the same sdkId (same commit)
+        # replaces its entry. Pruning to -KeepBuilds follows after all archives are merged.
+        if ($sdkMap.Contains($manifestSdkId)) {
+            $replacedFile = [string]$sdkMap[$manifestSdkId].fileName
+            if (-not [string]::IsNullOrWhiteSpace($replacedFile) -and ($replacedFile -ne $zip.Name)) {
+                $supersededAssets.Add($replacedFile)
+                $supersededAssets.Add("$replacedFile.sha256")
             }
+            $sdkMap.Remove($manifestSdkId)
         }
 
         $downloadUrl = if (-not [string]::IsNullOrWhiteSpace($Repository)) {
@@ -282,10 +325,56 @@ if (-not $RefreshNotesOnly.IsPresent) {
         }
         Write-Host " [+] Indexed $manifestSdkId (branch: $manifestGitRef, commit: $manifestShortSha, $([math]::Round($zip.Length / 1MB, 2)) MB)" -ForegroundColor Green
     }
+
+    # Keep the newest -KeepBuilds builds per (fpcVersion, targetTriplet), the key nik resolves builds by.
+    # builtAtUtc is ISO 8601 UTC, so ordinal string order is time order.
+    $buildGroups = [ordered]@{}
+    foreach ($candidate in $sdkMap.Values) {
+        $groupKey = ('{0}|{1}' -f $candidate.fpcVersion, $candidate.targetTriplet).ToLowerInvariant()
+        if (-not $buildGroups.Contains($groupKey)) {
+            $buildGroups[$groupKey] = [System.Collections.Generic.List[object]]::new()
+        }
+        $buildGroups[$groupKey].Add($candidate)
+    }
+    foreach ($groupKey in $buildGroups.Keys) {
+        $newestFirst = @(
+            $buildGroups[$groupKey] | Sort-Object `
+                @{ Expression = { [string]$_.builtAtUtc }; Descending = $true }, `
+                @{ Expression = { [string]$_.sdkId }; Ascending = $true }
+        )
+        for ($i = $KeepBuilds; $i -lt $newestFirst.Count; $i++) {
+            $pruned = $newestFirst[$i]
+            Write-Host " [-] Pruned $($pruned.sdkId) (built $($pruned.builtAtUtc); keeping $KeepBuilds per version and target)" -ForegroundColor DarkGray
+            if (-not [string]::IsNullOrWhiteSpace($pruned.fileName)) {
+                $supersededAssets.Add($pruned.fileName)
+                $supersededAssets.Add("$($pruned.fileName).sha256")
+            }
+            $sdkMap.Remove([string]$pruned.sdkId)
+        }
+    }
 }
 
+# Never delete an asset that a remaining entry still downloads
+$keptFileNames = @{}
+foreach ($kept in $sdkMap.Values) {
+    if (-not [string]::IsNullOrWhiteSpace($kept.fileName)) {
+        $keptFileNames[$kept.fileName.ToLowerInvariant()] = $true
+        $keptFileNames["$($kept.fileName).sha256".ToLowerInvariant()] = $true
+    }
+}
+$staleAssets = @(
+    $supersededAssets | Select-Object -Unique | Where-Object { -not $keptFileNames.ContainsKey($_.ToLowerInvariant()) }
+)
+
 $needsAssetPublish = (-not $RefreshNotesOnly.IsPresent)
-$sortedSdks = @($sdkMap.Values | Sort-Object { $_.fpcVersion }, { $_.targetOs }, { $_.targetCpu }, { $_.sdkId })
+$sortedSdks = @(
+    $sdkMap.Values | Sort-Object `
+        @{ Expression = { $_.fpcVersion } }, `
+        @{ Expression = { $_.targetOs } }, `
+        @{ Expression = { $_.targetCpu } }, `
+        @{ Expression = { [string]$_.builtAtUtc }; Descending = $true }, `
+        @{ Expression = { $_.sdkId } }
+)
 
 if ($needsAssetPublish) {
     $indexObj = [ordered]@{
@@ -320,8 +409,8 @@ if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
 }
 
 if ($DryRun.IsPresent) {
-    if ($supersededAssets.Count -gt 0) {
-        Write-Host "    [DryRun] Would remove $($supersededAssets.Count) superseded asset(s): $(($supersededAssets | Select-Object -Unique) -join ', ')" -ForegroundColor DarkGray
+    if ($staleAssets.Count -gt 0) {
+        Write-Host "    [DryRun] Would remove $($staleAssets.Count) pruned or replaced asset(s): $($staleAssets -join ', ')" -ForegroundColor DarkGray
     }
     Write-Host " [OK] Dry run completed without modifying GitHub Releases." -ForegroundColor Green
     return
@@ -357,9 +446,9 @@ if ($needsAssetPublish) {
     & gh release upload $ReleaseTag @assetsToUpload --repo $Repository --clobber
     if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
 
-    # Clean up superseded old snapshot assets after new assets & index.json are live
-    foreach ($staleAsset in ($supersededAssets | Select-Object -Unique)) {
-        Write-Host "    Removing superseded release asset: $staleAsset" -ForegroundColor DarkGray
+    # Remove the assets of pruned or replaced builds only after the new assets & index.json are live
+    foreach ($staleAsset in $staleAssets) {
+        Write-Host "    Removing pruned release asset: $staleAsset" -ForegroundColor DarkGray
         $prevErr = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         & gh release delete-asset $ReleaseTag $staleAsset --repo $Repository --yes >$null 2>&1

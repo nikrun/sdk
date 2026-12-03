@@ -31,6 +31,7 @@ Each portable Free Pascal SDK archive bundles everything required to compile and
 - **100% Portable User-Scope Layout:** No hardcoded machine paths. An isolated per-SDK `fpc.cfg` is generated automatically upon extraction into `~/.nikrun/sdks/<sdkId>`.
 - **Bundled RTL & Packages Sources:** Includes clean `.pas`, `.pp`, and `.inc` source files of the Free Pascal Runtime Library (`source/rtl`) and standard `source/packages` required by the built-in Language Server (`nik lsp`) for instant navigation and code intelligence.
 - **Automated Nightly Updates:** A scheduled GitHub Actions workflow checks all branches configured in [`versions.json`](./versions.json) nightly against the commit SHAs published in `index.json` and rebuilds only the branches that received upstream commits.
+- **Pinnable Builds:** A rebuild does not replace the previous builds. `index.json` keeps the newest 10 builds per Free Pascal version and target (`publish-release.ps1 -KeepBuilds`), each with its own archive per commit, so an SDK build pinned in `nik.lock` stays installable after later rebuilds. `nik` installs the newest build unless `nik.lock` pins one.
 
 ### How Nikrun SDKs Compare
 
@@ -152,6 +153,9 @@ nikrun-fpc-sdk-<version>-<commitShortSha>-<cpu>-<os>.zip
 
 # Dry-run index.json & release-notes.md generation locally from ./dist archives
 .\publish-release.ps1 -InputDir .\dist -Repository nikrun/sdk -DryRun
+
+# Test the index.json merge (older builds kept, -KeepBuilds pruning, ISO 8601 dates) with fake archives
+.\test-publish-release.ps1
 
 # Render the Markdown version-by-target release notes table from an existing index.json
 .\format-release-notes.ps1 -IndexPath .\index.json -OutputPath .\release-notes.md

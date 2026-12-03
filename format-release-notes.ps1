@@ -4,6 +4,7 @@
 
 .DESCRIPTION
     Groups published FreePascal SDK entries by (fpcVersion, gitRef), orders versions newest-first,
+    shows only the newest build (by builtAtUtc) per target while index.json also keeps older builds,
     formats repository branch and commit links, and generates the Markdown table used on GitHub
     Releases and GITHUB_STEP_SUMMARY.
 
@@ -69,6 +70,25 @@ function Get-PropValue {
         return $prop.Value
     }
     return $Default
+}
+
+# Sortable UTC form of builtAtUtc: ISO strings, [DateTime] from pwsh 7 ConvertFrom-Json and the
+# MM/dd/yyyy HH:mm:ss text of older index.json files; a time without zone counts as UTC.
+function Get-BuiltAtSortKey {
+    param([object]$Value)
+    if ($null -eq $Value) { return '' }
+    $utc = $null
+    if ($Value -is [DateTime]) {
+        $utc = if ($Value.Kind -eq [DateTimeKind]::Unspecified) { [DateTime]::SpecifyKind($Value, [DateTimeKind]::Utc) } else { $Value.ToUniversalTime() }
+    } else {
+        $parsed = [DateTimeOffset]::MinValue
+        $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal
+        if (-not [DateTimeOffset]::TryParse(([string]$Value).Trim(), [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) {
+            return ([string]$Value).Trim()
+        }
+        $utc = $parsed.UtcDateTime
+    }
+    return $utc.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
 }
 
 function Get-FpcVersionSortKey {
@@ -152,8 +172,22 @@ if ($null -ne $versionsCfg) {
     }
 }
 
+# index.json keeps older builds for nik.lock pins; the table shows the newest per (version, branch, target)
+$newestByTarget = [ordered]@{}
+foreach ($s in $sdkEntries) {
+    $cellKey = ('{0}|{1}|{2}' -f [string](Get-PropValue $s 'fpcVersion' ''), [string](Get-PropValue $s 'gitRef' ''),
+        [string](Get-PropValue $s 'targetTriplet' '')).ToLowerInvariant()
+    if ($newestByTarget.Contains($cellKey)) {
+        $current = $newestByTarget[$cellKey]
+        $cmp = [string]::CompareOrdinal((Get-BuiltAtSortKey (Get-PropValue $s 'builtAtUtc' '')),
+            (Get-BuiltAtSortKey (Get-PropValue $current 'builtAtUtc' '')))
+        if ($cmp -le 0) { continue }
+    }
+    $newestByTarget[$cellKey] = $s
+}
+
 $sortedSdks = @(
-    $sdkEntries | Sort-Object `
+    $newestByTarget.Values | Sort-Object `
         @{ Expression = { [string](Get-PropValue $_ 'fpcVersion' '') } }, `
         @{ Expression = { [string](Get-PropValue $_ 'targetOs' '') } }, `
         @{ Expression = { [string](Get-PropValue $_ 'targetCpu' '') } }, `
@@ -225,7 +259,7 @@ $headerCells   = @('Version', 'Date', 'Git') + $targetHeaders
 $alignCells    = @(':---', ':---', ':---') + @($targetColumns | ForEach-Object { '---:' })
 
 $notesLines = @(
-    "Prebuilt, zero-config FreePascal SDK archives including compiler, binutils, precompiled ``.ppu`` units, and clean ``rtl`` & ``packages`` source trees. SHA-256 checksum files (``.sha256``) are attached as release assets; machine-readable registry: $indexRef."
+    "Prebuilt, zero-config FreePascal SDK archives including compiler, binutils, precompiled ``.ppu`` units, and clean ``rtl`` & ``packages`` source trees. SHA-256 checksum files (``.sha256``) are attached as release assets; machine-readable registry: $indexRef. The table lists the newest build per target; ``index.json`` also keeps earlier builds, so SDKs pinned in ``nik.lock`` stay installable."
     ''
     "| $($headerCells -join ' | ') |"
     "| $($alignCells -join ' | ') |"
