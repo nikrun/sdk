@@ -16,7 +16,6 @@ index.json
 *.exe
 *.dbg
 *.zip
-*.sha256
 ppas.bat
 ppas.sh
 link.res

@@ -1122,7 +1122,7 @@ $ManifestPath = Join-Path $StageDir 'sdk-manifest.json'
 $Manifest | ConvertTo-Json -Depth 5 | Set-Content -Path $ManifestPath -Encoding UTF8
 Write-Success "Created SDK manifest: $ManifestPath"
 
-# 6. Create portable ZIP archive + SHA256 checksum
+# 6. Create portable ZIP archive
 $ZipFilePath = Join-Path $OutputDir "$SdkId.zip"
 if (-not $SkipZip) {
     Write-Step "Creating portable FPC SDK archive: $ZipFilePath"
@@ -1159,8 +1159,6 @@ if (-not $SkipZip) {
     }
 
     $Hash = (Get-FileHash -Path $ZipFilePath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $ShaFilePath = "$ZipFilePath.sha256"
-    "$Hash  $SdkId.zip" | Set-Content -Path $ShaFilePath -Encoding ASCII
 
     $ZipSizeMb = [math]::Round((Get-Item $ZipFilePath).Length / 1MB, 2)
     Write-Success "Archive created: $ZipFilePath ($ZipSizeMb MB)"

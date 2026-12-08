@@ -44,8 +44,8 @@ param(
 
     # Builds kept per FPC version and target triplet. A branch is rebuilt only for a new upstream commit
     # (nightly, or on a manual run), so 10 keeps a pin installable across the next nine rebuilds, about a
-    # week and a half of daily changes on main. With about 20 version/triplet pairs and two assets per
-    # build (.zip, .zip.sha256) the release stays near 400 assets.
+    # week and a half of daily changes on main. With about 20 version/triplet pairs and one asset per
+    # build (.zip) the release stays near 200 assets.
     [Parameter()]
     [ValidateRange(1, 100)]
     [int]$KeepBuilds = 10,
@@ -262,12 +262,7 @@ $supersededAssets = [System.Collections.Generic.List[string]]::new()
 
 if (-not $RefreshNotesOnly.IsPresent) {
     foreach ($zip in $zips) {
-        $shaFile = "$($zip.FullName).sha256"
-        $sha256  = if (Test-Path $shaFile) {
-            ((Get-Content -Path $shaFile -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
-        } else {
-            (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        }
+        $sha256 = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
 
         $manifest           = Read-ZipManifestJson -ZipPath $zip.FullName
         $manifestSdkId      = [string](Get-PropValue $manifest 'sdkId' '')
@@ -295,7 +290,6 @@ if (-not $RefreshNotesOnly.IsPresent) {
             $replacedFile = [string]$sdkMap[$manifestSdkId].fileName
             if (-not [string]::IsNullOrWhiteSpace($replacedFile) -and ($replacedFile -ne $zip.Name)) {
                 $supersededAssets.Add($replacedFile)
-                $supersededAssets.Add("$replacedFile.sha256")
             }
             $sdkMap.Remove($manifestSdkId)
         }
@@ -347,7 +341,6 @@ if (-not $RefreshNotesOnly.IsPresent) {
             Write-Host " [-] Pruned $($pruned.sdkId) (built $($pruned.builtAtUtc); keeping $KeepBuilds per version and target)" -ForegroundColor DarkGray
             if (-not [string]::IsNullOrWhiteSpace($pruned.fileName)) {
                 $supersededAssets.Add($pruned.fileName)
-                $supersededAssets.Add("$($pruned.fileName).sha256")
             }
             $sdkMap.Remove([string]$pruned.sdkId)
         }
@@ -359,7 +352,6 @@ $keptFileNames = @{}
 foreach ($kept in $sdkMap.Values) {
     if (-not [string]::IsNullOrWhiteSpace($kept.fileName)) {
         $keptFileNames[$kept.fileName.ToLowerInvariant()] = $true
-        $keptFileNames["$($kept.fileName).sha256".ToLowerInvariant()] = $true
     }
 }
 $staleAssets = @(
@@ -439,7 +431,6 @@ if ($viewExit -ne 0) {
 if ($needsAssetPublish) {
     $assetsToUpload = @()
     $assetsToUpload += @(Get-ChildItem -Path $InputDir -Filter 'nikrun-fpc-sdk-*.zip' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-    $assetsToUpload += @(Get-ChildItem -Path $InputDir -Filter 'nikrun-fpc-sdk-*.zip.sha256' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
     $assetsToUpload += $IndexOutputPath
 
     Write-Host "==> Uploading $($assetsToUpload.Count) asset(s) to GitHub Release '$ReleaseTag'..." -ForegroundColor Cyan

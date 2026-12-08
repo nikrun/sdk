@@ -259,7 +259,7 @@ $headerCells   = @('Version', 'Date', 'Git') + $targetHeaders
 $alignCells    = @(':---', ':---', ':---') + @($targetColumns | ForEach-Object { '---:' })
 
 $notesLines = @(
-    "Prebuilt, zero-config FreePascal SDK archives including compiler, binutils, precompiled ``.ppu`` units, and clean ``rtl`` & ``packages`` source trees. SHA-256 checksum files (``.sha256``) are attached as release assets; machine-readable registry: $indexRef. The table lists the newest build per target; ``index.json`` also keeps earlier builds, so SDKs pinned in ``nik.lock`` stay installable."
+    "Prebuilt, zero-config Free Pascal SDK archives including compiler, binutils, precompiled ``.ppu`` units, and clean ``rtl`` & ``packages`` source trees. Machine-readable registry with SHA-256 checksums: $indexRef. The table lists the newest build per target; ``index.json`` also keeps earlier builds, so SDKs pinned in ``nik.lock`` stay installable."
     ''
     "| $($headerCells -join ' | ') |"
     "| $($alignCells -join ' | ') |"

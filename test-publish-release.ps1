@@ -54,8 +54,7 @@ function New-FakeSdkZip {
         [string]$Commit,
         [string]$Triplet,
         [string]$BuiltAtUtc,
-        [string]$GitRef = 'main',
-        [switch]$WithShaFile
+        [string]$GitRef = 'main'
     )
     $short   = $Commit.Substring(0, 8)
     $sdkId   = "nikrun-fpc-sdk-$FpcVersion-$short-$Triplet"
@@ -90,9 +89,6 @@ function New-FakeSdkZip {
         $archive.Dispose()
     }
     $sha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($WithShaFile.IsPresent) {
-        [System.IO.File]::WriteAllText("$zipPath.sha256", "$sha  $sdkId.zip`n")
-    }
     return [PSCustomObject]@{ SdkId = $sdkId; FileName = "$sdkId.zip"; Sha256 = $sha; Short = $short }
 }
 
@@ -162,19 +158,20 @@ $env:GITHUB_STEP_SUMMARY = $fakeStepSummary
 try {
     Write-Host '==> Run 1: first build of 3.3.1 x86_64-linux and aarch64-darwin' -ForegroundColor Cyan
     $in1   = New-InputDir 'in1'
-    $a1    = New-FakeSdkZip -Dir $in1 -FpcVersion '3.3.1' -Commit (New-Commit 'a') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-01T00:10:00Z' -WithShaFile
+    $a1    = New-FakeSdkZip -Dir $in1 -FpcVersion '3.3.1' -Commit (New-Commit 'a') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-01T00:10:00Z'
     $mac1  = New-FakeSdkZip -Dir $in1 -FpcVersion '3.3.1' -Commit (New-Commit 'f') -Triplet 'aarch64-darwin' -BuiltAtUtc '2026-12-01T00:20:00Z'
     $run1  = Invoke-Publish -Name 'run1' -InputDir $in1
     Assert-Equal 2 $run1.Sdks.Count 'run 1 indexes both archives'
     Assert-Equal "$($UrlPrefix)$($a1.FileName)" (Get-RawField $run1 $a1.SdkId 'downloadUrl') 'run 1 download URL names the archive of the commit'
-    Assert-Equal $a1.Sha256 (Get-RawField $run1 $a1.SdkId 'sha256') 'run 1 takes sha256 from the .sha256 file'
-    Assert-Equal $mac1.Sha256 (Get-RawField $run1 $mac1.SdkId 'sha256') 'run 1 hashes an archive without .sha256 file'
+    Assert-Equal $a1.Sha256 (Get-RawField $run1 $a1.SdkId 'sha256') 'run 1 computes sha256 of the first archive'
+    Assert-Equal $mac1.Sha256 (Get-RawField $run1 $mac1.SdkId 'sha256') 'run 1 computes sha256 of the second archive'
+    Assert-True (-not $run1.Notes.Contains('.sha256')) 'run 1 notes do not mention .sha256 sidecar files'
     Assert-Equal '2026-12-01T00:10:00Z' (Get-RawField $run1 $a1.SdkId 'builtAtUtc') 'run 1 writes builtAtUtc as ISO 8601 UTC'
     Assert-Equal '2026-11-29T21:23:42Z' (Get-RawField $run1 $a1.SdkId 'gitCommitDate') 'run 1 writes gitCommitDate as ISO 8601 UTC'
 
     Write-Host '==> Run 2: rebuild of x86_64-linux from a new commit keeps the old build' -ForegroundColor Cyan
     $in2  = New-InputDir 'in2'
-    $a2   = New-FakeSdkZip -Dir $in2 -FpcVersion '3.3.1' -Commit (New-Commit 'b') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-02T00:10:00Z' -WithShaFile
+    $a2   = New-FakeSdkZip -Dir $in2 -FpcVersion '3.3.1' -Commit (New-Commit 'b') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-02T00:10:00Z'
     $run2 = Invoke-Publish -Name 'run2' -InputDir $in2 -ExistingIndex $run1.Path
     Assert-Equal 3 $run2.Sdks.Count 'run 2 keeps the earlier builds next to the new one'
     Assert-Equal 1 @(Get-Entry $run2 $a1.SdkId).Count 'run 2 keeps the pinned older build'
@@ -194,18 +191,18 @@ try {
 
     Write-Host '==> Run 3: -KeepBuilds 2 prunes the oldest build and its assets' -ForegroundColor Cyan
     $in3  = New-InputDir 'in3'
-    $a3   = New-FakeSdkZip -Dir $in3 -FpcVersion '3.3.1' -Commit (New-Commit 'c') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-03T00:10:00Z' -WithShaFile
+    $a3   = New-FakeSdkZip -Dir $in3 -FpcVersion '3.3.1' -Commit (New-Commit 'c') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-03T00:10:00Z'
     $run3 = Invoke-Publish -Name 'run3' -InputDir $in3 -ExistingIndex $run2.Path -KeepBuilds 2
     Assert-Equal 0 @(Get-Entry $run3 $a1.SdkId).Count 'run 3 prunes the oldest build'
     Assert-Equal 1 @(Get-Entry $run3 $a2.SdkId).Count 'run 3 keeps the second newest build'
     Assert-Equal 1 @(Get-Entry $run3 $a3.SdkId).Count 'run 3 adds the new build'
     Assert-Equal 1 @(Get-Entry $run3 $mac1.SdkId).Count 'run 3 leaves other triplets alone'
-    Assert-True ($run3.Output -match 'Would remove 2 ') 'run 3 removes exactly two assets'
-    Assert-True ($run3.Output.Contains($a1.FileName) -and $run3.Output.Contains("$($a1.FileName).sha256")) 'run 3 removes the archive and checksum of the pruned build'
+    Assert-True ($run3.Output -match 'Would remove 1 ') 'run 3 removes exactly one asset'
+    Assert-True ($run3.Output.Contains($a1.FileName) -and (-not $run3.Output.Contains('.sha256'))) 'run 3 removes only the archive of the pruned build'
 
     Write-Host '==> Run 4: rebuild of the same commit replaces its entry' -ForegroundColor Cyan
     $in4  = New-InputDir 'in4'
-    $a2b  = New-FakeSdkZip -Dir $in4 -FpcVersion '3.3.1' -Commit (New-Commit 'b') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-02T09:00:00Z' -WithShaFile
+    $a2b  = New-FakeSdkZip -Dir $in4 -FpcVersion '3.3.1' -Commit (New-Commit 'b') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-02T09:00:00Z'
     $run4 = Invoke-Publish -Name 'run4' -InputDir $in4 -ExistingIndex $run2.Path
     Assert-Equal 3 $run4.Sdks.Count 'run 4 does not duplicate the rebuilt commit'
     Assert-Equal '2026-12-02T09:00:00Z' (Get-RawField $run4 $a2.SdkId 'builtAtUtc') 'run 4 takes the rebuilt entry'
