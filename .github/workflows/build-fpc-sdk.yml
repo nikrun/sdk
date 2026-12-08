@@ -225,6 +225,7 @@ jobs:
           name: nikrun-fpc-sdk-${{ matrix.artifact_branch }}-${{ matrix.target_cpu }}-${{ matrix.target_os }}
           path: dist/nikrun-fpc-sdk-*.zip
           if-no-files-found: error
+          retention-days: 1
 
   publish-sdk-release:
     name: "Publish FPC SDK Release & index.json"
