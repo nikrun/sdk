@@ -27,8 +27,8 @@ This repository contains the build pipeline, branch configuration ([`versions.js
 
 Each portable Free Pascal SDK archive bundles everything required to compile and analyze Object Pascal code out of the box:
 
-- **Branch & Git-URL Driven:** Builds directly from upstream Free Pascal Git branches/refs. The exact compiler version is extracted automatically from `compiler/version.pas`, recording both the 8-character commit short SHA (in the archive filename/`sdkId`) and the full 40-character commit SHA (in `sdk-manifest.json`).
-- **100% Portable User-Scope Layout:** No hardcoded machine paths. An isolated per-SDK `fpc.cfg` is generated automatically upon extraction into `~/.nikrun/sdks/<sdkId>`.
+- **Branch & Git-URL Driven:** Builds directly from upstream Free Pascal Git branches/refs. The exact compiler version (`fpc.version`) is extracted automatically from `compiler/version.pas`, recording both the 8-character commit short SHA (in the archive filename/`id` and `git.commitShort`) and the full 40-character commit SHA (`git.commit` in `sdk-manifest.json`).
+- **100% Portable User-Scope Layout:** No hardcoded machine paths. An isolated per-SDK `fpc.cfg` is generated automatically upon extraction into `~/.nikrun/sdks/<id>`.
 - **Bundled RTL & Packages Sources:** Includes clean `.pas`, `.pp`, and `.inc` source files of the Free Pascal Runtime Library (`source/rtl`) and standard `source/packages` required by the built-in Language Server (`nik lsp`) for instant navigation and code intelligence.
 - **Automated Nightly Updates:** A scheduled GitHub Actions workflow checks all branches configured in [`versions.json`](./versions.json) nightly against the commit SHAs published in `index.json` and rebuilds only the branches that received upstream commits.
 - **Pinnable Builds:** A rebuild does not replace the previous builds. `index.json` keeps the newest 10 builds per Free Pascal version and target (`publish-release.ps1 -KeepBuilds`), each with its own archive per commit, so an SDK build pinned in `nik.lock` stays installable after later rebuilds. `nik` installs the newest build unless `nik.lock` pins one.
@@ -100,7 +100,7 @@ nik sdk update                   # Update installed SDKs to the newest prebuilt 
 
 ```text
 nikrun-fpc-sdk-<version>-<commitShortSha>-<cpu>-<os>.zip
-├── sdk-manifest.json          # Version, gitRepo, gitRef, full gitCommit SHA, target triplet & paths
+├── sdk-manifest.json          # id, fpc.version, git.*, target.*, builtAtUtc & paths
 ├── bin/
 │   └── <cpu>-<os>/            # fpc, ppcx64/ppca64, fpcmkcfg, make, ld, as, ar, windres...
 │                              # (fpc.cfg is generated here upon installation)
@@ -112,7 +112,7 @@ nikrun-fpc-sdk-<version>-<commitShortSha>-<cpu>-<os>.zip
 └── licenses/                  # Upstream FPC (GPLv2+, COPYING.FPC), binutils (GPLv3) & notice files
 ```
 
-> **Note on `ppc*` vs. `fpc`:** In Free Pascal, `ppcx64` / `ppca64` (*Portable Pascal Compiler*) is the actual CPU-specific compiler backend, whereas `fpc` (`compiler/utils/fpc.pp`) is a thin upstream CLI wrapper that selects a `ppc*` binary and forwards flags. Both paths are recorded in `sdk-manifest.json` (`paths.ppcBinary` and `paths.fpcBinary`): `nik` invokes `ppc*` directly to avoid an extra wrapper hop and global `PATH` side effects, while `fpc` remains included for compatibility with external scripts and Makefiles.
+> **Note on `ppc*` vs. `fpc`:** In Free Pascal, `ppcx64` / `ppca64` (*Portable Pascal Compiler*) is the actual CPU-specific compiler backend, whereas `fpc` (`compiler/utils/fpc.pp`) is a thin upstream CLI wrapper that selects a `ppc*` binary and forwards flags. Both paths are recorded in `sdk-manifest.json` (`paths.ppc` and `paths.fpc`): `nik` invokes `ppc*` directly to avoid an extra wrapper hop and global `PATH` side effects, while `fpc` remains included for compatibility with external scripts and Makefiles.
 
 ---
 

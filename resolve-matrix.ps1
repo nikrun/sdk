@@ -261,9 +261,11 @@ foreach ($branchName in $selectedBranches) {
 
         if ($onlyIfUpdated) {
             $alreadyPublished = $existingSdks | Where-Object {
-                ([string](Get-PropValue $_ 'gitRef' '') -eq $branchName) -and
-                ([string](Get-PropValue $_ 'targetTriplet' '') -eq $triplet) -and
-                (([string](Get-PropValue $_ 'gitCommit' '')).ToLowerInvariant() -eq $remoteCommit)
+                $entryGit    = Get-PropValue $_ 'git' $null
+                $entryTarget = Get-PropValue $_ 'target' $null
+                ([string](Get-PropValue $entryGit 'ref' '') -eq $branchName) -and
+                ([string](Get-PropValue $entryTarget 'triplet' '') -eq $triplet) -and
+                (([string](Get-PropValue $entryGit 'commit' '')).ToLowerInvariant() -eq $remoteCommit)
             } | Select-Object -First 1
 
             if ($null -ne $alreadyPublished) {

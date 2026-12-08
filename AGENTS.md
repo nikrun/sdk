@@ -36,6 +36,6 @@ Run commands from the repository root (`pwsh` / Windows PowerShell):
 .\test-publish-release.ps1
 ```
 
-- **Index history:** `index.json` keeps the newest `-KeepBuilds` (default 10) builds per FPC version and target triplet, because `nik.lock` pins a build by `gitCommit` and `sha256`. Do not drop older builds on rebuild. `builtAtUtc` must stay ISO 8601 UTC (`yyyy-MM-ddTHH:mm:ssZ`): `nik` picks the newest build by comparing it as text.
+- **Index history:** `index.json` keeps the newest `-KeepBuilds` (default 10) builds per `fpc.version` and `target.triplet`, because `nik.lock` pins a build by commit (`git.commit` in `index.json`, `gitCommit` in `nik.lock`) and `sha256`. Do not drop older builds on rebuild. `builtAtUtc` must stay ISO 8601 UTC (`yyyy-MM-ddTHH:mm:ssZ`): `nik` picks the newest build by comparing it as text.
 
 > **Note:** `.\build.ps1` compiles Free Pascal from source and takes several minutes; only run a full compile when modifying the SDK build/packaging logic itself.

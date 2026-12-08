@@ -1096,26 +1096,32 @@ if ($TargetOs -eq $HostOs -and $TargetCpu -eq $HostCpu) {
 
 # 5. Write sdk-manifest.json (including full & short commit SHA + branch/repo metadata)
 $Manifest = [ordered]@{
-    schemaVersion      = 1
-    sdkId              = $SdkId
-    fpcVersion         = $FpcVersion
-    gitRepo            = $EffectiveRepoUrl
-    gitRef             = $EffectiveBranch
-    gitCommit          = $gitCommitFull
-    gitCommitShort     = $gitCommitShort
-    gitCommitDate      = $gitCommitDate
-    targetOs           = $TargetOs
-    targetCpu          = $TargetCpu
-    targetTriplet      = $TargetTriplet
-    builtAtUtc         = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    paths              = [ordered]@{
-        binDir             = "bin/$TargetTriplet"
-        fpcBinary          = "bin/$TargetTriplet/fpc$ExeExt"
-        ppcBinary          = "bin/$TargetTriplet/$PpcName"
-        fpcmkcfgBinary     = "bin/$TargetTriplet/fpcmkcfg$ExeExt"
-        unitsDir           = "units/$TargetTriplet"
-        rtlSourceDir       = "source/rtl"
-        packagesSourceDir  = "source/packages"
+    schemaVersion = 1
+    id            = $SdkId
+    fpc           = [ordered]@{
+        version = $FpcVersion
+    }
+    git           = [ordered]@{
+        repo        = $EffectiveRepoUrl
+        ref         = $EffectiveBranch
+        commit      = $gitCommitFull
+        commitShort = $gitCommitShort
+        commitDate  = $gitCommitDate
+    }
+    target        = [ordered]@{
+        os      = $TargetOs
+        cpu     = $TargetCpu
+        triplet = $TargetTriplet
+    }
+    builtAtUtc    = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    paths         = [ordered]@{
+        bin            = "bin/$TargetTriplet"
+        fpc            = "bin/$TargetTriplet/fpc$ExeExt"
+        ppc            = "bin/$TargetTriplet/$PpcName"
+        fpcmkcfg       = "bin/$TargetTriplet/fpcmkcfg$ExeExt"
+        units          = "units/$TargetTriplet"
+        rtlSource      = "source/rtl"
+        packagesSource = "source/packages"
     }
 }
 $ManifestPath = Join-Path $StageDir 'sdk-manifest.json'

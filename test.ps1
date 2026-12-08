@@ -78,11 +78,11 @@ if ([string]::IsNullOrWhiteSpace($SdkPath)) {
     }
     $Manifest = Get-Content $ManifestFile -Raw | ConvertFrom-Json
 
-    $BinDir   = Join-Path $SdkPath $Manifest.paths.binDir
-    $UnitsDir = Join-Path $SdkPath $Manifest.paths.unitsDir
+    $BinDir   = Join-Path $SdkPath $Manifest.paths.bin
+    $UnitsDir = Join-Path $SdkPath $Manifest.paths.units
     $FpcCfg   = Join-Path $BinDir 'fpc.cfg'
 
-    if ($Manifest.targetOs -ne 'win64' -and (Get-Command chmod -ErrorAction SilentlyContinue)) {
+    if ($Manifest.target.os -ne 'win64' -and (Get-Command chmod -ErrorAction SilentlyContinue)) {
         & chmod -R +x $BinDir
     }
 
@@ -90,9 +90,9 @@ if ([string]::IsNullOrWhiteSpace($SdkPath)) {
     $NormalizedUnits = $UnitsDir.Replace('\', '/')
 
     $ExtraPlatformCfg = ""
-    if ($Manifest.targetOs -eq 'darwin') {
+    if ($Manifest.target.os -eq 'darwin') {
         $darwinLines = @()
-        $minMacOs = if ($Manifest.targetCpu -eq 'aarch64') { '11.0' } else { '10.15' }
+        $minMacOs = if ($Manifest.target.cpu -eq 'aarch64') { '11.0' } else { '10.15' }
         $darwinLines += "-WM$minMacOs"
         if (Get-Command xcrun -ErrorAction SilentlyContinue) {
             $macSdk = (& xcrun --show-sdk-path 2>$null | Select-Object -First 1).Trim()
@@ -107,11 +107,11 @@ if ([string]::IsNullOrWhiteSpace($SdkPath)) {
             $darwinLines += "-FD/Library/Developer/CommandLineTools/usr/bin"
         }
         $ExtraPlatformCfg = "`n# macOS SDK sysroot, library stubs, and toolchain paths`n" + ($darwinLines -join "`n")
-    } elseif ($Manifest.targetOs -eq 'linux') {
+    } elseif ($Manifest.target.os -eq 'linux') {
         $linuxLibLines = @()
         foreach ($candidate in @(
-            "/lib/$($Manifest.targetCpu)-linux-gnu",
-            "/usr/lib/$($Manifest.targetCpu)-linux-gnu",
+            "/lib/$($Manifest.target.cpu)-linux-gnu",
+            "/usr/lib/$($Manifest.target.cpu)-linux-gnu",
             "/lib64",
             "/usr/lib64",
             "/lib",
@@ -128,7 +128,7 @@ if ([string]::IsNullOrWhiteSpace($SdkPath)) {
                 $linuxLibLines += "-Fl$gccLibDir"
             }
         }
-        if ($Manifest.targetCpu -eq 'aarch64') {
+        if ($Manifest.target.cpu -eq 'aarch64') {
             $linuxLibLines += "-k--defsym=__libc_csu_init=0"
             $linuxLibLines += "-k--defsym=__libc_csu_fini=0"
         }
@@ -141,7 +141,7 @@ if ([string]::IsNullOrWhiteSpace($SdkPath)) {
     $CfgContent = @"
 # ==============================================================================
 # Nikrun Portable FreePascal SDK Configuration (Auto-generated)
-# SDK: $($Manifest.sdkId) (FPC $($Manifest.fpcVersion), $($Manifest.targetTriplet))
+# SDK: $($Manifest.id) (FPC $($Manifest.fpc.version), $($Manifest.target.triplet))
 # ==============================================================================
 
 # Default to Object Pascal mode with AnsiStrings unless overridden in source
@@ -199,16 +199,16 @@ if (-not (Test-Path $ManifestPath)) {
     throw "Test failed: sdk-manifest.json missing in $SdkPath"
 }
 $Manifest = Get-Content $ManifestPath -Raw | ConvertFrom-Json
-if ([string]::IsNullOrWhiteSpace($Manifest.gitCommit)) {
-    throw "Test failed: gitCommit missing in $ManifestPath"
+if ([string]::IsNullOrWhiteSpace($Manifest.git.commit)) {
+    throw "Test failed: git.commit missing in $ManifestPath"
 }
-Write-Host " [OK] Verified Commit SHA     : $($Manifest.gitCommit)" -ForegroundColor Green
+Write-Host " [OK] Verified Commit SHA     : $($Manifest.git.commit)" -ForegroundColor Green
 
-$FpcBin    = Join-Path $SdkPath $Manifest.paths.fpcBinary
-$FpcCfg    = Join-Path (Join-Path $SdkPath $Manifest.paths.binDir) 'fpc.cfg'
-$UnitsDir  = Join-Path $SdkPath $Manifest.paths.unitsDir
-$RtlSrcDir = Join-Path $SdkPath $Manifest.paths.rtlSourceDir
-$PkgSrcDir = Join-Path $SdkPath $Manifest.paths.packagesSourceDir
+$FpcBin    = Join-Path $SdkPath $Manifest.paths.fpc
+$FpcCfg    = Join-Path (Join-Path $SdkPath $Manifest.paths.bin) 'fpc.cfg'
+$UnitsDir  = Join-Path $SdkPath $Manifest.paths.units
+$RtlSrcDir = Join-Path $SdkPath $Manifest.paths.rtlSource
+$PkgSrcDir = Join-Path $SdkPath $Manifest.paths.packagesSource
 
 foreach ($item in @(
     @{ Name = 'Compiler Binary'; Path = $FpcBin },
@@ -280,7 +280,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "Smoke test compilation failed with exit code $LASTEXITCODE"
 }
 
-$ExeExt   = if ($Manifest.targetOs -eq 'win64') { '.exe' } else { '' }
+$ExeExt   = if ($Manifest.target.os -eq 'win64') { '.exe' } else { '' }
 $SmokeExe = Join-Path $TestBinDir "smoketest$ExeExt"
 if (-not (Test-Path $SmokeExe)) {
     throw "Compiled executable not found at $SmokeExe"

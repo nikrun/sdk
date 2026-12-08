@@ -3,7 +3,7 @@
     Renders the compact Markdown release notes matrix table from index.json or SDK entries.
 
 .DESCRIPTION
-    Groups published FreePascal SDK entries by (fpcVersion, gitRef), orders versions newest-first,
+    Groups published FreePascal SDK entries by (fpc.version, git.ref), orders versions newest-first,
     shows only the newest build (by builtAtUtc) per target while index.json also keeps older builds,
     formats repository branch and commit links, and generates the Markdown table used on GitHub
     Releases and GITHUB_STEP_SUMMARY.
@@ -175,8 +175,11 @@ if ($null -ne $versionsCfg) {
 # index.json keeps older builds for nik.lock pins; the table shows the newest per (version, branch, target)
 $newestByTarget = [ordered]@{}
 foreach ($s in $sdkEntries) {
-    $cellKey = ('{0}|{1}|{2}' -f [string](Get-PropValue $s 'fpcVersion' ''), [string](Get-PropValue $s 'gitRef' ''),
-        [string](Get-PropValue $s 'targetTriplet' '')).ToLowerInvariant()
+    $sFpc    = Get-PropValue $s 'fpc' $null
+    $sGit    = Get-PropValue $s 'git' $null
+    $sTarget = Get-PropValue $s 'target' $null
+    $cellKey = ('{0}|{1}|{2}' -f [string](Get-PropValue $sFpc 'version' ''), [string](Get-PropValue $sGit 'ref' ''),
+        [string](Get-PropValue $sTarget 'triplet' '')).ToLowerInvariant()
     if ($newestByTarget.Contains($cellKey)) {
         $current = $newestByTarget[$cellKey]
         $cmp = [string]::CompareOrdinal((Get-BuiltAtSortKey (Get-PropValue $s 'builtAtUtc' '')),
@@ -188,21 +191,24 @@ foreach ($s in $sdkEntries) {
 
 $sortedSdks = @(
     $newestByTarget.Values | Sort-Object `
-        @{ Expression = { [string](Get-PropValue $_ 'fpcVersion' '') } }, `
-        @{ Expression = { [string](Get-PropValue $_ 'targetOs' '') } }, `
-        @{ Expression = { [string](Get-PropValue $_ 'targetCpu' '') } }, `
-        @{ Expression = { [string](Get-PropValue $_ 'sdkId' '') } }
+        @{ Expression = { [string](Get-PropValue (Get-PropValue $_ 'fpc' $null) 'version' '') } }, `
+        @{ Expression = { [string](Get-PropValue (Get-PropValue $_ 'target' $null) 'os' '') } }, `
+        @{ Expression = { [string](Get-PropValue (Get-PropValue $_ 'target' $null) 'cpu' '') } }, `
+        @{ Expression = { [string](Get-PropValue $_ 'id' '') } }
 )
 
 $sdkGroupsMap   = @{}
 $presentTargets = @{}
 foreach ($s in $sortedSdks) {
-    $triplet = [string](Get-PropValue $s 'targetTriplet' '')
+    $sFpc    = Get-PropValue $s 'fpc' $null
+    $sGit    = Get-PropValue $s 'git' $null
+    $sTarget = Get-PropValue $s 'target' $null
+    $triplet = [string](Get-PropValue $sTarget 'triplet' '')
     if (-not [string]::IsNullOrWhiteSpace($triplet)) {
         $presentTargets[$triplet] = $true
     }
-    $ver  = [string](Get-PropValue $s 'fpcVersion' '')
-    $ref  = [string](Get-PropValue $s 'gitRef' '')
+    $ver  = [string](Get-PropValue $sFpc 'version' '')
+    $ref  = [string](Get-PropValue $sGit 'ref' '')
     $gKey = "$ver|$ref"
     if (-not $sdkGroupsMap.ContainsKey($gKey)) {
         $bRank = if (-not [string]::IsNullOrWhiteSpace($ref) -and $branchOrder.ContainsKey($ref)) {
@@ -279,7 +285,8 @@ foreach ($grp in $orderedGroups) {
 
     $repoUrl = ''
     foreach ($it in $items) {
-        $candidateRepo = [string](Get-PropValue $it 'gitRepo' '')
+        $itGit = Get-PropValue $it 'git' $null
+        $candidateRepo = [string](Get-PropValue $itGit 'repo' '')
         if (-not [string]::IsNullOrWhiteSpace($candidateRepo)) {
             $repoUrl = $candidateRepo
             break
@@ -308,8 +315,9 @@ foreach ($grp in $orderedGroups) {
     $commitBadges = @()
     $seenCommits  = @{}
     foreach ($it in $items) {
-        $shortC = ([string](Get-PropValue $it 'gitCommitShort' '')).Trim()
-        $fullC  = ([string](Get-PropValue $it 'gitCommit' '')).Trim()
+        $itGit  = Get-PropValue $it 'git' $null
+        $shortC = ([string](Get-PropValue $itGit 'commitShort' '')).Trim()
+        $fullC  = ([string](Get-PropValue $itGit 'commit' '')).Trim()
         if ([string]::IsNullOrWhiteSpace($shortC) -and $fullC.Length -ge 8) {
             $shortC = $fullC.Substring(0, 8)
         }
@@ -332,7 +340,8 @@ foreach ($grp in $orderedGroups) {
 
     $commitDateShort = ''
     foreach ($it in $items) {
-        $rawCd = ([string](Get-PropValue $it 'gitCommitDate' '')).Trim()
+        $itGit = Get-PropValue $it 'git' $null
+        $rawCd = ([string](Get-PropValue $itGit 'commitDate' '')).Trim()
         if (-not [string]::IsNullOrWhiteSpace($rawCd)) {
             try {
                 $commitDateShort = [DateTimeOffset]::Parse($rawCd, $invCulture).UtcDateTime.ToString('yyyy-MM-dd', $invCulture)
@@ -347,7 +356,8 @@ foreach ($grp in $orderedGroups) {
 
     $byTarget = @{}
     foreach ($it in $items) {
-        $t = [string](Get-PropValue $it 'targetTriplet' '')
+        $itTarget = Get-PropValue $it 'target' $null
+        $t = [string](Get-PropValue $itTarget 'triplet' '')
         if (-not [string]::IsNullOrWhiteSpace($t)) {
             $byTarget[$t] = $it
         }

@@ -60,18 +60,24 @@ function New-FakeSdkZip {
     $sdkId   = "nikrun-fpc-sdk-$FpcVersion-$short-$Triplet"
     $cpu, $os = $Triplet -split '-', 2
     $manifest = [ordered]@{
-        schemaVersion  = 1
-        sdkId          = $sdkId
-        fpcVersion     = $FpcVersion
-        gitRepo        = 'https://gitlab.com/freepascal.org/fpc/source.git'
-        gitRef         = $GitRef
-        gitCommit      = $Commit
-        gitCommitShort = $short
-        gitCommitDate  = '2026-11-29T21:23:42Z'
-        targetOs       = $os
-        targetCpu      = $cpu
-        targetTriplet  = $Triplet
-        builtAtUtc     = $BuiltAtUtc
+        schemaVersion = 1
+        id            = $sdkId
+        fpc           = [ordered]@{
+            version = $FpcVersion
+        }
+        git           = [ordered]@{
+            repo        = 'https://gitlab.com/freepascal.org/fpc/source.git'
+            ref         = $GitRef
+            commit      = $Commit
+            commitShort = $short
+            commitDate  = '2026-11-29T21:23:42Z'
+        }
+        target        = [ordered]@{
+            os      = $os
+            cpu     = $cpu
+            triplet = $Triplet
+        }
+        builtAtUtc    = $BuiltAtUtc
     }
     $zipPath = Join-Path $Dir "$sdkId.zip"
     if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
@@ -126,17 +132,19 @@ function Invoke-Publish {
 
 function Get-Entry {
     param([object]$Run, [string]$SdkId)
-    return @($Run.Sdks | Where-Object { $_.sdkId -eq $SdkId })
+    return @($Run.Sdks | Where-Object { $_.id -eq $SdkId })
 }
 
 # Raw text of a string field of one entry (pwsh 7 would turn dates into [DateTime] when parsing)
 function Get-RawField {
     param([object]$Run, [string]$SdkId, [string]$Field)
     $doc = $Run.Raw
-    $id  = [regex]::new("`"sdkId`":\s*`"$([regex]::Escape($SdkId))`"").Match($doc)
+    $id  = [regex]::new("`"id`":\s*`"$([regex]::Escape($SdkId))`"").Match($doc)
     if (-not $id.Success) { return $null }
-    $at  = $id.Index
-    $m = [regex]::new("`"$Field`":\s*`"([^`"]*)`"").Match($doc, $at)
+    $at   = $id.Index
+    $next = [regex]::new('(?s)"id":\s*"').Match($doc, $at + $id.Length)
+    $slice = if ($next.Success) { $doc.Substring($at, $next.Index - $at) } else { $doc.Substring($at) }
+    $m = [regex]::new("`"$Field`":\s*`"([^`"]*)`"").Match($slice)
     if ($m.Success) { return $m.Groups[1].Value }
     return $null
 }
@@ -167,7 +175,7 @@ try {
     Assert-Equal $mac1.Sha256 (Get-RawField $run1 $mac1.SdkId 'sha256') 'run 1 computes sha256 of the second archive'
     Assert-True (-not $run1.Notes.Contains('.sha256')) 'run 1 notes do not mention .sha256 sidecar files'
     Assert-Equal '2026-12-01T00:10:00Z' (Get-RawField $run1 $a1.SdkId 'builtAtUtc') 'run 1 writes builtAtUtc as ISO 8601 UTC'
-    Assert-Equal '2026-11-29T21:23:42Z' (Get-RawField $run1 $a1.SdkId 'gitCommitDate') 'run 1 writes gitCommitDate as ISO 8601 UTC'
+    Assert-Equal '2026-11-29T21:23:42Z' (Get-RawField $run1 $a1.SdkId 'commitDate') 'run 1 writes git.commitDate as ISO 8601 UTC'
 
     Write-Host '==> Run 2: rebuild of x86_64-linux from a new commit keeps the old build' -ForegroundColor Cyan
     $in2  = New-InputDir 'in2'
@@ -176,7 +184,7 @@ try {
     Assert-Equal 3 $run2.Sdks.Count 'run 2 keeps the earlier builds next to the new one'
     Assert-Equal 1 @(Get-Entry $run2 $a1.SdkId).Count 'run 2 keeps the pinned older build'
     Assert-Equal 1 @(Get-Entry $run2 $a2.SdkId).Count 'run 2 adds the new build'
-    foreach ($field in 'sdkId', 'gitCommit', 'sha256', 'builtAtUtc', 'downloadUrl') {
+    foreach ($field in 'id', 'commit', 'sha256', 'builtAtUtc', 'downloadUrl') {
         Assert-True (-not [string]::IsNullOrWhiteSpace((Get-RawField $run2 $a1.SdkId $field))) "run 2 keeps $field of the older build"
     }
     Assert-Equal "$($UrlPrefix)$($a1.FileName)" (Get-RawField $run2 $a1.SdkId 'downloadUrl') 'run 2 keeps the download URL of the older build'
@@ -186,7 +194,7 @@ try {
     Assert-True ($run2.Notes.Contains($a2.Short)) 'run 2 notes show the newest commit'
     Assert-True (-not $run2.Notes.Contains($a1.Short)) 'run 2 notes leave the older build out of the table'
     # nik picks the highest builtAtUtc as plain text; it must be the new build
-    $linux = @($run2.Sdks | Where-Object { $_.targetTriplet -eq 'x86_64-linux' } | ForEach-Object { Get-RawField $run2 $_.sdkId 'builtAtUtc' } | Sort-Object -Descending)
+    $linux = @($run2.Sdks | Where-Object { $_.target.triplet -eq 'x86_64-linux' } | ForEach-Object { Get-RawField $run2 $_.id 'builtAtUtc' } | Sort-Object -Descending)
     Assert-Equal '2026-12-02T00:10:00Z' $linux[0] 'run 2 newest builtAtUtc by text order is the new build'
 
     Write-Host '==> Run 3: -KeepBuilds 2 prunes the oldest build and its assets' -ForegroundColor Cyan
@@ -219,16 +227,22 @@ try {
   "updatedAtUtc": "2026-12-03T00:42:29Z",
   "sdks": [
     {
-      "sdkId": "nikrun-fpc-sdk-3.3.1-dddddddd-x86_64-linux",
-      "fpcVersion": "3.3.1",
-      "gitRepo": "https://gitlab.com/freepascal.org/fpc/source.git",
-      "gitRef": "main",
-      "gitCommit": "dddddddddddddddddddddddddddddddddddddddd",
-      "gitCommitShort": "dddddddd",
-      "gitCommitDate": "05/15/2021 15:38:31",
-      "targetOs": "linux",
-      "targetCpu": "x86_64",
-      "targetTriplet": "x86_64-linux",
+      "id": "nikrun-fpc-sdk-3.3.1-dddddddd-x86_64-linux",
+      "fpc": {
+        "version": "3.3.1"
+      },
+      "git": {
+        "repo": "https://gitlab.com/freepascal.org/fpc/source.git",
+        "ref": "main",
+        "commit": "dddddddddddddddddddddddddddddddddddddddd",
+        "commitShort": "dddddddd",
+        "commitDate": "05/15/2021 15:38:31"
+      },
+      "target": {
+        "os": "linux",
+        "cpu": "x86_64",
+        "triplet": "x86_64-linux"
+      },
       "builtAtUtc": "11/13/2026 08:30:24",
       "fileName": "nikrun-fpc-sdk-3.3.1-dddddddd-x86_64-linux.zip",
       "sizeBytes": 1,
@@ -244,8 +258,8 @@ try {
     $run5 = Invoke-Publish -Name 'run5' -InputDir $in5 -ExistingIndex $legacyIndex
     $legacyId = 'nikrun-fpc-sdk-3.3.1-dddddddd-x86_64-linux'
     Assert-Equal '2026-11-13T08:30:24Z' (Get-RawField $run5 $legacyId 'builtAtUtc') 'run 5 rewrites an MM/dd/yyyy builtAtUtc as ISO 8601 UTC'
-    Assert-Equal '2021-05-15T15:38:31Z' (Get-RawField $run5 $legacyId 'gitCommitDate') 'run 5 rewrites an MM/dd/yyyy gitCommitDate as ISO 8601 UTC'
-    $years = @($run5.Sdks | ForEach-Object { Get-RawField $run5 $_.sdkId 'builtAtUtc' } | Sort-Object -Descending)
+    Assert-Equal '2021-05-15T15:38:31Z' (Get-RawField $run5 $legacyId 'commitDate') 'run 5 rewrites an MM/dd/yyyy git.commitDate as ISO 8601 UTC'
+    $years = @($run5.Sdks | ForEach-Object { Get-RawField $run5 $_.id 'builtAtUtc' } | Sort-Object -Descending)
     Assert-Equal '2027-01-02T00:10:00Z' $years[0] 'run 5 text order of builtAtUtc holds across the turn of the year'
     Assert-True ($run5.Notes.Contains($e1.Short) -and -not $run5.Notes.Contains('dddddddd')) 'run 5 notes show the newest build'
 
@@ -253,12 +267,18 @@ try {
     $twoBuilds = $legacyJson.Replace('"sdks": [', @'
 "sdks": [
     {
-      "sdkId": "nikrun-fpc-sdk-3.3.1-99999999-x86_64-linux",
-      "fpcVersion": "3.3.1",
-      "gitRef": "main",
-      "gitCommit": "9999999999999999999999999999999999999999",
-      "gitCommitShort": "99999999",
-      "targetTriplet": "x86_64-linux",
+      "id": "nikrun-fpc-sdk-3.3.1-99999999-x86_64-linux",
+      "fpc": {
+        "version": "3.3.1"
+      },
+      "git": {
+        "ref": "main",
+        "commit": "9999999999999999999999999999999999999999",
+        "commitShort": "99999999"
+      },
+      "target": {
+        "triplet": "x86_64-linux"
+      },
       "builtAtUtc": "01/02/2027 00:10:00",
       "sizeBytes": 1
     },
