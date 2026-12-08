@@ -72,6 +72,19 @@
     },
     "x86_64-darwin": {
       "tarUrl": "https://downloads.freepascal.org/fpc/dist/3.2.2/x86_64-darwin/fpc-3.2.2.x86_64-darwin.tar"
+    },
+    "linuxBinutils": {
+      "version": "2.45.1",
+      "tarUrl": "https://sourceware.org/pub/binutils/releases/binutils-2.45.1.tar.xz",
+      "fallbackTarUrl": "https://ftpmirror.gnu.org/gnu/binutils/binutils-2.45.1.tar.xz",
+      "sha512": "ea030419eba387579ab717be7e3223fc99e93b586860b06003c12489f93441640d4082736f76aa5e98233db4f46e232f536a45e471486de1f5b64e1b827c167e",
+      "tools": [
+        "as",
+        "ld",
+        "ar",
+        "strip",
+        "objcopy"
+      ]
     }
   },
   "compilerBinaries": {

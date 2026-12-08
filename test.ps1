@@ -204,8 +204,9 @@ if ([string]::IsNullOrWhiteSpace($Manifest.git.commit)) {
 }
 Write-Host " [OK] Verified Commit SHA     : $($Manifest.git.commit)" -ForegroundColor Green
 
+$BinDir    = Join-Path $SdkPath $Manifest.paths.bin
 $FpcBin    = Join-Path $SdkPath $Manifest.paths.fpc
-$FpcCfg    = Join-Path (Join-Path $SdkPath $Manifest.paths.bin) 'fpc.cfg'
+$FpcCfg    = Join-Path $BinDir 'fpc.cfg'
 $UnitsDir  = Join-Path $SdkPath $Manifest.paths.units
 $RtlSrcDir = Join-Path $SdkPath $Manifest.paths.rtlSource
 $PkgSrcDir = Join-Path $SdkPath $Manifest.paths.packagesSource
@@ -221,6 +222,35 @@ foreach ($item in @(
         throw "Test failed: $($item.Name) not found at $($item.Path)"
     }
     Write-Host " [OK] Verified $($item.Name): $($item.Path)" -ForegroundColor Green
+}
+
+if ($Manifest.target.os -eq 'linux') {
+    Write-Host "`n==> Verifying bundled static Linux binutils in $BinDir..." -ForegroundColor Cyan
+    foreach ($tool in @('as', 'ld', 'ar', 'strip', 'objcopy')) {
+        $toolPath = Join-Path $BinDir $tool
+        if (-not (Test-Path -LiteralPath $toolPath -PathType Leaf)) {
+            throw "Test failed: Bundled Linux binutils tool '$tool' missing at $toolPath"
+        }
+        if (Get-Command readelf -ErrorAction SilentlyContinue) {
+            $phdrs = (@(& readelf -l $toolPath 2>$null) -join "`n")
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($phdrs)) {
+                throw "Test failed: readelf could not inspect $toolPath"
+            }
+            if ($phdrs -match '(?m)(?:^|\s)(INTERP|DYNAMIC)(?:\s|$)') {
+                throw "Test failed: $toolPath is NOT statically linked (INTERP or DYNAMIC found)"
+            }
+        } elseif (Get-Command file -ErrorAction SilentlyContinue) {
+            $fileOut = (& file $toolPath 2>$null) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or ($fileOut -notmatch 'statically linked')) {
+                throw "Test failed: $toolPath is NOT statically linked ($fileOut)"
+            }
+        }
+        & $toolPath --version *> $null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Test failed: $toolPath --version exited with $LASTEXITCODE"
+        }
+        Write-Host " [OK] Verified static binutils tool: $tool" -ForegroundColor Green
+    }
 }
 
 # Create an isolated temporary project to compile & run
@@ -274,28 +304,116 @@ begin
 end.
 "@ | Set-Content -Path $SmokePas -Encoding UTF8
 
-Write-Host "`n==> Compiling smoke test with isolated FPC SDK..." -ForegroundColor Cyan
-& $FpcBin -n "@$FpcCfg" -dDEBUG "-FE$TestBinDir" "-FU$TestCacheDir" $SmokePas
-if ($LASTEXITCODE -ne 0) {
-    throw "Smoke test compilation failed with exit code $LASTEXITCODE"
-}
-
 $ExeExt   = if ($Manifest.target.os -eq 'win64') { '.exe' } else { '' }
 $SmokeExe = Join-Path $TestBinDir "smoketest$ExeExt"
+
+Write-Host "`n==> Compiling smoke test (DEBUG) with isolated FPC SDK..." -ForegroundColor Cyan
+$SavedPath = $env:PATH
+try {
+    if ($Manifest.target.os -eq 'linux') {
+        $env:PATH = $BinDir
+    }
+    & $FpcBin -n "@$FpcCfg" -dDEBUG "-FE$TestBinDir" "-FU$TestCacheDir" $SmokePas
+    if ($LASTEXITCODE -ne 0) {
+        throw "Smoke test (DEBUG) compilation failed with exit code $LASTEXITCODE"
+    }
+} finally {
+    $env:PATH = $SavedPath
+}
+
 if (-not (Test-Path $SmokeExe)) {
     throw "Compiled executable not found at $SmokeExe"
 }
 
-Write-Host "==> Running compiled binary..." -ForegroundColor Cyan
+Write-Host "==> Running compiled DEBUG binary..." -ForegroundColor Cyan
 $Output = & $SmokeExe
 if ($LASTEXITCODE -ne 0) {
-    throw "Smoke test execution failed with exit code $LASTEXITCODE"
+    throw "Smoke test (DEBUG) execution failed with exit code $LASTEXITCODE"
 }
 
 Write-Host "    Output: $Output" -ForegroundColor Gray
 $Parsed = $Output | ConvertFrom-Json
 if ($Parsed.status -ne 'ok' -or $Parsed.answer -ne 42) {
     throw "Unexpected smoke test output: $Output"
+}
+
+Write-Host "`n==> Compiling smoke test (RELEASE) with isolated FPC SDK..." -ForegroundColor Cyan
+$ReleaseCacheDir = Join-Path $TestWorkDir '.cache-release'
+$ReleaseBinDir   = Join-Path $TestWorkDir 'bin-release'
+New-Item -ItemType Directory -Force -Path $ReleaseCacheDir, $ReleaseBinDir | Out-Null
+$SavedPath = $env:PATH
+try {
+    if ($Manifest.target.os -eq 'linux') {
+        $env:PATH = $BinDir
+    }
+    & $FpcBin -n "@$FpcCfg" -dRELEASE "-FE$ReleaseBinDir" "-FU$ReleaseCacheDir" $SmokePas
+    if ($LASTEXITCODE -ne 0) {
+        throw "Smoke test (RELEASE) compilation failed with exit code $LASTEXITCODE"
+    }
+} finally {
+    $env:PATH = $SavedPath
+}
+
+$ReleaseExe = Join-Path $ReleaseBinDir "smoketest$ExeExt"
+if (-not (Test-Path $ReleaseExe)) {
+    throw "Compiled release executable not found at $ReleaseExe"
+}
+$ReleaseOutput = & $ReleaseExe
+if ($LASTEXITCODE -ne 0) {
+    throw "Smoke test (RELEASE) execution failed with exit code $LASTEXITCODE"
+}
+$ReleaseParsed = $ReleaseOutput | ConvertFrom-Json
+if ($ReleaseParsed.status -ne 'ok' -or $ReleaseParsed.answer -ne 42) {
+    throw "Unexpected release smoke test output: $ReleaseOutput"
+}
+
+if ($Manifest.target.os -eq 'linux') {
+    $crtCandidates = @(
+        "/usr/lib/$($Manifest.target.cpu)-linux-gnu/crt1.o",
+        "/lib/$($Manifest.target.cpu)-linux-gnu/crt1.o",
+        '/usr/lib64/crt1.o',
+        '/usr/lib/crt1.o'
+    )
+    $hasHostCrt = $false
+    foreach ($crt in $crtCandidates) {
+        if (Test-Path -LiteralPath $crt -PathType Leaf) {
+            $hasHostCrt = $true
+            break
+        }
+    }
+
+    if ($hasHostCrt) {
+        Write-Host "`n==> Compiling cthreads C-interop smoke test with bundled static ld..." -ForegroundColor Cyan
+        $CThreadsPas   = Join-Path $TestSrcDir 'cthreads_smoke.pas'
+        $CThreadsCache = Join-Path $TestWorkDir '.cache-cthreads'
+        New-Item -ItemType Directory -Force -Path $CThreadsCache | Out-Null
+        @"
+program cthreads_smoke;
+{`$mode objfpc}{`$H+}
+uses cthreads, SysUtils;
+begin
+  WriteLn('cthreads-ok');
+end.
+"@ | Set-Content -Path $CThreadsPas -Encoding UTF8
+
+        $SavedPath = $env:PATH
+        try {
+            $env:PATH = $BinDir
+            & $FpcBin -n "@$FpcCfg" -dDEBUG "-FE$TestBinDir" "-FU$CThreadsCache" $CThreadsPas
+            if ($LASTEXITCODE -ne 0) {
+                throw "cthreads smoke test compilation failed with exit code $LASTEXITCODE"
+            }
+        } finally {
+            $env:PATH = $SavedPath
+        }
+
+        $CThreadsExe = Join-Path $TestBinDir 'cthreads_smoke'
+        $ctOut = (& $CThreadsExe) -join "`n"
+        if ($LASTEXITCODE -ne 0 -or $ctOut.Trim() -ne 'cthreads-ok') {
+            throw "cthreads smoke test execution failed (exit=$LASTEXITCODE, out='$ctOut')"
+        }
+        Write-Host " [OK] cthreads C-interop smoke test PASSED" -ForegroundColor Green
+    }
 }
 
 Write-Host " [OK] FPC SDK Smoke Test PASSED (FPC $($Parsed.compilerVersion) on $($Parsed.targetCpu)-$($Parsed.targetOs))!" -ForegroundColor Green

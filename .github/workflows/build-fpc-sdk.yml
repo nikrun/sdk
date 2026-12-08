@@ -56,6 +56,10 @@ jobs:
     outputs:
       has_targets: ${{ steps.set-matrix.outputs.has_targets }}
       matrix: ${{ steps.set-matrix.outputs.matrix }}
+      has_linux_targets: ${{ steps.set-matrix.outputs.has_linux_targets }}
+      linux_binutils_matrix: ${{ steps.set-matrix.outputs.linux_binutils_matrix }}
+      linux_binutils_version: ${{ steps.set-matrix.outputs.linux_binutils_version }}
+      linux_binutils_sha_short: ${{ steps.set-matrix.outputs.linux_binutils_sha_short }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -87,10 +91,81 @@ jobs:
 
           ./resolve-matrix.ps1 @params
 
+  build-linux-binutils:
+    name: "Linux Binutils (${{ matrix.target_cpu }}-${{ matrix.target_os }})"
+    needs: prepare-matrix
+    if: needs.prepare-matrix.outputs.has_linux_targets == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare-matrix.outputs.linux_binutils_matrix) }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Restore Cached Static Linux Binutils
+        id: cache-binutils
+        uses: actions/cache@v4
+        with:
+          path: .work/linux-binutils-out
+          key: linux-binutils-v1-${{ needs.prepare-matrix.outputs.linux_binutils_version }}-${{ needs.prepare-matrix.outputs.linux_binutils_sha_short }}-${{ matrix.target_cpu }}-${{ matrix.target_os }}
+
+      - name: Build Static Linux Binutils
+        shell: pwsh
+        env:
+          TARGET_CPU: ${{ matrix.target_cpu }}
+        run: |
+          $versions = Get-Content ./versions.json -Raw | ConvertFrom-Json
+          $cfg      = $versions.bootstrapPackages.linuxBinutils
+          $outDir   = '.work/linux-binutils-out'
+          $tools    = @($cfg.tools)
+
+          $cacheReady = $true
+          foreach ($tool in $tools) {
+            if (-not (Test-Path -LiteralPath (Join-Path $outDir $tool) -PathType Leaf)) {
+              $cacheReady = $false
+              break
+            }
+          }
+
+          if (-not $cacheReady) {
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends musl-tools make gcc xz-utils curl ca-certificates binutils
+          }
+
+          $bashArgs = @(
+            './scripts/build-linux-binutils.sh',
+            '--version',    [string]$cfg.version,
+            '--url',        [string]$cfg.tarUrl,
+            '--sha512',     [string]$cfg.sha512,
+            '--target-cpu', $env:TARGET_CPU,
+            '--output-dir', $outDir,
+            '--work-dir',   '.work/linux-binutils-work'
+          )
+          if ($null -ne $cfg.PSObject.Properties['fallbackTarUrl'] -and -not [string]::IsNullOrWhiteSpace([string]$cfg.fallbackTarUrl)) {
+            $bashArgs += @('--fallback-url', [string]$cfg.fallbackTarUrl)
+          }
+
+          & bash @bashArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "build-linux-binutils.sh failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Upload Static Linux Binutils Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-binutils-${{ matrix.target_cpu }}-${{ matrix.target_os }}
+          path: .work/linux-binutils-out/*
+          if-no-files-found: error
+          retention-days: 1
+
   build-fpc-sdk:
     name: "FPC SDK (${{ matrix.branch }} @ ${{ matrix.short_commit }}, ${{ matrix.target_cpu }}-${{ matrix.target_os }})"
-    needs: prepare-matrix
-    if: needs.prepare-matrix.outputs.has_targets == 'true'
+    needs:
+      - prepare-matrix
+      - build-linux-binutils
+    if: ${{ always() && needs.prepare-matrix.result == 'success' && needs.prepare-matrix.outputs.has_targets == 'true' && (needs.build-linux-binutils.result == 'success' || needs.build-linux-binutils.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -99,6 +174,13 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+
+      - name: Download Static Linux Binutils Artifact
+        if: matrix.target_os == 'linux'
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-binutils-${{ matrix.target_cpu }}-${{ matrix.target_os }}
+          path: .work/prebuilt-linux-binutils
 
       - name: Verify OS Build Prerequisites (Linux/macOS)
         shell: pwsh
@@ -125,6 +207,9 @@ jobs:
             Commit    = $env:MATRIX_COMMIT
             TargetOs  = $env:MATRIX_TARGET_OS
             TargetCpu = $env:MATRIX_TARGET_CPU
+          }
+          if ($env:MATRIX_TARGET_OS -eq 'linux') {
+            $params['LinuxBinutilsDir'] = './.work/prebuilt-linux-binutils'
           }
 
           ./build.ps1 @params

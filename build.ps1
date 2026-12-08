@@ -43,6 +43,9 @@ param(
     [string]$WorkDir = '',
 
     [Parameter()]
+    [string]$LinuxBinutilsDir = '',
+
+    [Parameter()]
     [switch]$SkipZip,
 
     [Parameter()]
@@ -82,6 +85,115 @@ function Get-ShortStringHash([string]$Text) {
         return ([System.BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant()).Substring(0, 8)
     } finally {
         $sha.Dispose()
+    }
+}
+
+function Test-StaticElfBinary {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$BinaryPath
+    )
+
+    if (-not (Test-Path -LiteralPath $BinaryPath -PathType Leaf)) {
+        throw "Static binary check failed: file not found at '$BinaryPath'."
+    }
+
+    if (Get-Command readelf -ErrorAction SilentlyContinue) {
+        $phdrs = @(& readelf -l $BinaryPath 2>$null)
+        if ($LASTEXITCODE -ne 0 -or $phdrs.Count -eq 0) {
+            throw "Static binary check failed: 'readelf -l $BinaryPath' failed."
+        }
+        $phdrsText = $phdrs -join "`n"
+        if ($phdrsText -match '(?m)(?:^|\s)(INTERP|DYNAMIC)(?:\s|$)') {
+            throw "Binary '$BinaryPath' is NOT statically linked (INTERP or DYNAMIC program header found)."
+        }
+        return
+    }
+
+    if (Get-Command file -ErrorAction SilentlyContinue) {
+        $fileOut = (& file $BinaryPath 2>$null) -join "`n"
+        if ($LASTEXITCODE -ne 0 -or ($fileOut -notmatch 'statically linked')) {
+            throw "Binary '$BinaryPath' is NOT statically linked: $fileOut"
+        }
+        return
+    }
+
+    throw "Unable to verify static ELF linkage for '$BinaryPath': neither 'readelf' nor 'file' is available."
+}
+
+function Ensure-LinuxStaticBinutils {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$VersionsConfig,
+
+        [Parameter(Mandatory = $true)]
+        [string]$TargetCpu,
+
+        [Parameter(Mandatory = $true)]
+        [string]$WorkDir,
+
+        [Parameter()]
+        [string]$PrebuiltDir = ''
+    )
+
+    $cfg = $VersionsConfig.bootstrapPackages.linuxBinutils
+    if ($null -eq $cfg) {
+        throw "versions.json is missing 'bootstrapPackages.linuxBinutils'."
+    }
+
+    $tools = @($cfg.tools)
+    if ($tools.Count -eq 0) {
+        $tools = @('as', 'ld', 'ar', 'strip', 'objcopy')
+    }
+
+    $resolvedDir = $PrebuiltDir.Trim()
+    if (-not [string]::IsNullOrWhiteSpace($resolvedDir)) {
+        if (-not (Test-Path -LiteralPath $resolvedDir -PathType Container)) {
+            throw "Prebuilt Linux binutils directory not found: '$resolvedDir'"
+        }
+        foreach ($tool in $tools) {
+            $toolPath = Join-Path $resolvedDir $tool
+            Test-StaticElfBinary -BinaryPath $toolPath
+        }
+        Write-Info "Using verified prebuilt static Linux binutils from: $resolvedDir"
+        return [PSCustomObject]@{
+            BinDir = $resolvedDir
+            Tools  = $tools
+        }
+    }
+
+    $outDir     = Join-Path $WorkDir "linux-binutils-$($cfg.version)-$TargetCpu"
+    $scriptPath = Join-Path $ScriptRoot 'scripts/build-linux-binutils.sh'
+    if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
+        throw "Linux binutils build script not found: '$scriptPath'"
+    }
+
+    $bashArgs = @(
+        $scriptPath,
+        '--version',    [string]$cfg.version,
+        '--url',        [string]$cfg.tarUrl,
+        '--sha512',     [string]$cfg.sha512,
+        '--target-cpu', $TargetCpu,
+        '--output-dir', $outDir,
+        '--work-dir',   (Join-Path $WorkDir "linux-binutils-work-$($cfg.version)-$TargetCpu")
+    )
+    if ($null -ne $cfg.PSObject.Properties['fallbackTarUrl'] -and -not [string]::IsNullOrWhiteSpace([string]$cfg.fallbackTarUrl)) {
+        $bashArgs += @('--fallback-url', [string]$cfg.fallbackTarUrl)
+    }
+
+    Write-Step "Building static GNU Binutils $($cfg.version) ($TargetCpu-linux)..."
+    & bash @bashArgs | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        throw "scripts/build-linux-binutils.sh failed with exit code $LASTEXITCODE"
+    }
+
+    foreach ($tool in $tools) {
+        Test-StaticElfBinary -BinaryPath (Join-Path $outDir $tool)
+    }
+
+    return [PSCustomObject]@{
+        BinDir = $outDir
+        Tools  = $tools
     }
 }
 
@@ -1040,6 +1152,26 @@ if ($HostOs -eq 'win64') {
     foreach ($dll in (Get-ChildItem -Path $base.BinDir -Filter '*.dll' -ErrorAction SilentlyContinue)) {
         Copy-Item -Path $dll.FullName -Destination (Join-Path $StageBin $dll.Name) -Force
     }
+} elseif ($HostOs -eq 'linux') {
+    $linuxBinutils = Ensure-LinuxStaticBinutils `
+        -VersionsConfig $VersionsConfig `
+        -TargetCpu      $TargetCpu `
+        -WorkDir        $WorkDir `
+        -PrebuiltDir    $LinuxBinutilsDir
+
+    foreach ($tool in $linuxBinutils.Tools) {
+        $srcTool = Join-Path $linuxBinutils.BinDir $tool
+        $dstTool = Join-Path $StageBin $tool
+        Copy-Item -Path $srcTool -Destination $dstTool -Force
+        if (Get-Command chmod -ErrorAction SilentlyContinue) {
+            & chmod 0755 $dstTool
+            if ($LASTEXITCODE -ne 0) {
+                throw "chmod failed for $dstTool"
+            }
+        }
+        Test-StaticElfBinary -BinaryPath $dstTool
+    }
+    Write-Success "Bundled static Linux GNU Binutils ($($linuxBinutils.Tools -join ', ')) into $StageBin"
 }
 
 Copy-CleanFpcSources -SourceRoot $srcRoot -TargetSourceRoot $StageSrc
@@ -1069,7 +1201,7 @@ $NoticeText = @(
     "Component Licenses:"
     "- Free Pascal Compiler (fpc, ppc*)     : GNU General Public License v2.0 or later (GPL-2.0-or-later)"
     "- Free Pascal RTL & Standard Packages  : Modified GNU LGPL v2.0 with Static Linking Exception (see COPYING.FPC)"
-    "- Bundled GNU Binutils / Make (win64)  : GNU General Public License v3.0 or later (see COPYING.GPLv3.txt)"
+    "- Bundled GNU Binutils / Make (win64, linux) : GNU General Public License v3.0 or later (see COPYING.GPLv3.txt)"
     "- Bundled LLVM Clang Tools (win64)     : Apache License 2.0 with LLVM Exceptions"
     "- Nikrun SDK Build Pipeline            : GNU General Public License v3.0 or later (https://github.com/nikrun/sdk)"
 ) -join "`n"

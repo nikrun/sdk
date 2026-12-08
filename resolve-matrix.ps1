@@ -310,18 +310,54 @@ if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
 $hasTargets = ($targetsToBuild.Count -gt 0)
 $json       = @{ include = @($targetsToBuild) } | ConvertTo-Json -Compress -Depth 4
 
+$linuxTargetsSeen    = @{}
+$linuxBinutilsList   = @()
+foreach ($entry in $targetsToBuild) {
+    if ($entry.target_os -eq 'linux') {
+        $tripletKey = "$($entry.target_cpu)-$($entry.target_os)"
+        if (-not $linuxTargetsSeen.ContainsKey($tripletKey)) {
+            $linuxTargetsSeen[$tripletKey] = $true
+            $linuxBinutilsList += [ordered]@{
+                target_os  = $entry.target_os
+                target_cpu = $entry.target_cpu
+                runner     = $entry.runner
+            }
+        }
+    }
+}
+$hasLinuxTargets      = ($linuxBinutilsList.Count -gt 0)
+$linuxBinutilsMatrix  = @{ include = @($linuxBinutilsList) } | ConvertTo-Json -Compress -Depth 4
+$linuxBinutilsCfg     = Get-PropValue (Get-PropValue $cfg 'bootstrapPackages' $null) 'linuxBinutils' $null
+$linuxBinutilsVersion = [string](Get-PropValue $linuxBinutilsCfg 'version' '')
+$linuxBinutilsShaFull = ([string](Get-PropValue $linuxBinutilsCfg 'sha512' '')).Trim().ToLowerInvariant()
+$linuxBinutilsShaShort = if ($linuxBinutilsShaFull.Length -ge 12) { $linuxBinutilsShaFull.Substring(0, 12) } else { $linuxBinutilsShaFull }
+
 Write-Host "Matrix ($($targetsToBuild.Count) target(s)): $json"
+if ($hasLinuxTargets) {
+    Write-Host "Linux Binutils Matrix ($($linuxBinutilsList.Count) arch(es)): $linuxBinutilsMatrix"
+}
 
 if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_OUTPUT)) {
-    $outputText = "has_targets=$($hasTargets.ToString().ToLowerInvariant())`nmatrix=$json`n"
-    [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, $outputText, [System.Text.UTF8Encoding]::new($false))
+    $outputText = @(
+        "has_targets=$($hasTargets.ToString().ToLowerInvariant())"
+        "matrix=$json"
+        "has_linux_targets=$($hasLinuxTargets.ToString().ToLowerInvariant())"
+        "linux_binutils_matrix=$linuxBinutilsMatrix"
+        "linux_binutils_version=$linuxBinutilsVersion"
+        "linux_binutils_sha_short=$linuxBinutilsShaShort"
+    ) -join "`n"
+    [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, $outputText + "`n", [System.Text.UTF8Encoding]::new($false))
 }
 
 if ($PassThru) {
     return [PSCustomObject]@{
-        HasTargets      = $hasTargets
-        TargetsCount    = $targetsToBuild.Count
-        MatrixJson      = $json
-        SummaryMarkdown = $summaryMarkdown
+        HasTargets             = $hasTargets
+        TargetsCount           = $targetsToBuild.Count
+        MatrixJson             = $json
+        HasLinuxTargets        = $hasLinuxTargets
+        LinuxBinutilsMatrix    = $linuxBinutilsMatrix
+        LinuxBinutilsVersion   = $linuxBinutilsVersion
+        LinuxBinutilsShaShort  = $linuxBinutilsShaShort
+        SummaryMarkdown        = $summaryMarkdown
     }
 }
