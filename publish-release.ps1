@@ -403,17 +403,17 @@ $formatNotesScript = Join-Path $ScriptRoot 'format-release-notes.ps1'
 
 Write-Host "    Wrote release notes -> $NotesOutputPath" -ForegroundColor Gray
 
-if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
-    $notesContent = Get-Content -Path $NotesOutputPath -Raw
-    [System.IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $notesContent, [System.Text.UTF8Encoding]::new($false))
-}
-
 if ($DryRun.IsPresent) {
     if ($staleAssets.Count -gt 0) {
         Write-Host "    [DryRun] Would remove $($staleAssets.Count) pruned or replaced asset(s): $($staleAssets -join ', ')" -ForegroundColor DarkGray
     }
     Write-Host " [OK] Dry run completed without modifying GitHub Releases." -ForegroundColor Green
     return
+}
+
+if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
+    $notesContent = Get-Content -Path $NotesOutputPath -Raw
+    [System.IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $notesContent, [System.Text.UTF8Encoding]::new($false))
 }
 
 # Create release if it doesn't exist, otherwise update notes (and upload assets when not refresh-only)

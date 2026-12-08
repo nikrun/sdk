@@ -155,6 +155,10 @@ function New-InputDir {
 $script:WorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ("nikrun-publish-test-{0}" -f [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $script:WorkDir | Out-Null
 
+$prevStepSummary = $env:GITHUB_STEP_SUMMARY
+$fakeStepSummary = Join-Path $script:WorkDir 'step-summary.md'
+$env:GITHUB_STEP_SUMMARY = $fakeStepSummary
+
 try {
     Write-Host '==> Run 1: first build of 3.3.1 x86_64-linux and aarch64-darwin' -ForegroundColor Cyan
     $in1   = New-InputDir 'in1'
@@ -266,7 +270,14 @@ try {
     [System.IO.File]::WriteAllText($twoBuildsIndex, $twoBuilds)
     $notes = & (Join-Path $PSScriptRoot 'format-release-notes.ps1') -IndexPath $twoBuildsIndex -Repository $Repository
     Assert-True ($notes.Contains('99999999') -and -not $notes.Contains('dddddddd')) 'notes pick the newest build by time, not by MM/dd/yyyy text'
+
+    Assert-True (-not (Test-Path $fakeStepSummary)) 'dry run does not write to GITHUB_STEP_SUMMARY'
 } finally {
+    if ($null -eq $prevStepSummary) {
+        Remove-Item Env:GITHUB_STEP_SUMMARY -ErrorAction SilentlyContinue
+    } else {
+        $env:GITHUB_STEP_SUMMARY = $prevStepSummary
+    }
     Remove-Item -Recurse -Force $script:WorkDir -ErrorAction SilentlyContinue
 }
 
