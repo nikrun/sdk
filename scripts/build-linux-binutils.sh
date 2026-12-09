@@ -144,6 +144,7 @@ check_cached_outputs() {
 }
 
 mkdir -p "$OUTPUT_DIR"
+OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 if check_cached_outputs "$OUTPUT_DIR" 2>/dev/null; then
     echo " [OK] Using cached static GNU Binutils $VERSION ($TARGET_CPU) in $OUTPUT_DIR"
     exit 0
@@ -161,6 +162,7 @@ fi
 echo "Using static C compiler: $STATIC_CC"
 
 mkdir -p "$WORK_DIR"
+WORK_DIR="$(cd "$WORK_DIR" && pwd)"
 TARBALL="$WORK_DIR/binutils-$VERSION.tar.xz"
 
 verify_tarball_sha512() {
