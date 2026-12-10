@@ -158,6 +158,91 @@ function New-FakeTargetZip {
     return [PSCustomObject]@{ TargetId = $targetId; FileName = "$targetId.zip"; Sha256 = $sha; Short = $short }
 }
 
+function New-FakeCrossToolsZip {
+    param(
+        [string]$Dir,
+        [string]$Version,
+        [string]$HostTriplet,
+        [string]$BuiltAtUtc
+    )
+    $toolsId = "nikrun-cross-tools-linux-$Version-$HostTriplet"
+    $cpu, $os = $HostTriplet -split '-', 2
+    $manifest = [ordered]@{
+        schemaVersion = 1
+        kind          = 'cross-tools'
+        id            = $toolsId
+        version       = $Version
+        host          = [ordered]@{
+            os      = $os
+            cpu     = $cpu
+            triplet = $HostTriplet
+        }
+        targetOs      = 'linux'
+        targets       = @('x86_64-linux', 'aarch64-linux')
+        builtAtUtc    = $BuiltAtUtc
+        paths         = [ordered]@{
+            bin      = 'bin'
+            prefixes = [ordered]@{
+                'x86_64-linux'  = 'x86_64-linux-'
+                'aarch64-linux' = 'aarch64-linux-'
+            }
+        }
+    }
+    $zipPath = Join-Path $Dir "$toolsId.zip"
+    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+    $archive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $entry  = $archive.CreateEntry('tools-manifest.json')
+        $writer = [System.IO.StreamWriter]::new($entry.Open(), [System.Text.UTF8Encoding]::new($false))
+        try { $writer.Write(($manifest | ConvertTo-Json -Depth 5)) } finally { $writer.Dispose() }
+    } finally {
+        $archive.Dispose()
+    }
+    $sha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    return [PSCustomObject]@{ ToolsId = $toolsId; FileName = "$toolsId.zip"; Sha256 = $sha }
+}
+
+function New-FakeSysrootZip {
+    param(
+        [string]$Dir,
+        [string]$Baseline,
+        [string]$Triplet,
+        [string]$BuiltAtUtc
+    )
+    $sysId = "nikrun-sysroot-$Baseline-$Triplet"
+    $cpu, $os = $Triplet -split '-', 2
+    $dyn = if ($cpu -eq 'aarch64') { '/lib/ld-linux-aarch64.so.1' } else { '/lib64/ld-linux-x86-64.so.2' }
+    $manifest = [ordered]@{
+        schemaVersion = 1
+        kind          = 'target-sysroot'
+        id            = $sysId
+        baseline      = $Baseline
+        distro        = 'debian-11'
+        target        = [ordered]@{
+            os      = $os
+            cpu     = $cpu
+            triplet = $Triplet
+        }
+        builtAtUtc    = $BuiltAtUtc
+        paths         = [ordered]@{
+            sysroot       = 'sysroot'
+            dynamicLinker = $dyn
+        }
+    }
+    $zipPath = Join-Path $Dir "$sysId.zip"
+    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+    $archive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $entry  = $archive.CreateEntry('sysroot-manifest.json')
+        $writer = [System.IO.StreamWriter]::new($entry.Open(), [System.Text.UTF8Encoding]::new($false))
+        try { $writer.Write(($manifest | ConvertTo-Json -Depth 5)) } finally { $writer.Dispose() }
+    } finally {
+        $archive.Dispose()
+    }
+    $sha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    return [PSCustomObject]@{ SysrootId = $sysId; FileName = "$sysId.zip"; Sha256 = $sha }
+}
+
 # Runs publish-release.ps1 -DryRun on InputDir, merging ExistingIndex; returns the raw and parsed index,
 # the notes and the script's host output.
 function Invoke-Publish {
@@ -188,6 +273,8 @@ function Invoke-Publish {
         SchemaVersion = $parsed.schemaVersion
         Sdks          = @($parsed.sdks)
         Targets       = @($parsed.targets)
+        CrossTools    = @($parsed.crossTools)
+        Sysroots      = @($parsed.sysroots)
         Notes         = [System.IO.File]::ReadAllText($notesPath)
         Output        = $output
     }
@@ -370,6 +457,24 @@ try {
     Assert-True ($notes.Contains('99999999') -and -not $notes.Contains('dddddddd')) 'notes pick the newest build by time, not by MM/dd/yyyy text'
 
     Assert-True (-not (Test-Path $fakeStepSummary)) 'dry run does not write to GITHUB_STEP_SUMMARY'
+
+    Write-Host '==> Run 6: cross-tools and sysroot packs index cleanly and persist across SDK publishes' -ForegroundColor Cyan
+    $in6Tools = New-InputDir 'in6-tools'
+    $ct1 = New-FakeCrossToolsZip -Dir $in6Tools -Version '2.45.1' -HostTriplet 'x86_64-win64' -BuiltAtUtc '2026-12-10T10:00:00Z'
+    $sr1 = New-FakeSysrootZip -Dir $in6Tools -Baseline 'glibc2.31' -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-10T10:05:00Z'
+    $run6 = Invoke-Publish -Name 'run6' -InputDir $in6Tools -ExistingIndex $run1.Path
+    Assert-Equal 1 $run6.CrossTools.Count 'run 6 indexes Cross-Tools pack'
+    Assert-Equal 1 $run6.Sysroots.Count 'run 6 indexes Target Sysroot pack'
+    Assert-Equal $ct1.ToolsId $run6.CrossTools[0].id 'run 6 records Cross-Tools ID'
+    Assert-Equal $sr1.SysrootId $run6.Sysroots[0].id 'run 6 records Sysroot ID'
+    Assert-Equal '/lib64/ld-linux-x86-64.so.2' $run6.Sysroots[0].dynamicLinker 'run 6 records dynamicLinker'
+    Assert-True (($run6.Notes -match '\*\*1\*\* Cross-Tools') -and ($run6.Notes -match '\*\*1\*\* Target Sysroot')) 'run 6 notes mention cross-tools and sysroots'
+
+    $in6SdkOnly = New-InputDir 'in6-sdk'
+    $sdk6 = New-FakeSdkZip -Dir $in6SdkOnly -FpcVersion '3.3.1' -Commit (New-Commit '9') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-11T00:00:00Z'
+    $run6Persist = Invoke-Publish -Name 'run6b' -InputDir $in6SdkOnly -ExistingIndex $run6.Path
+    Assert-Equal 1 $run6Persist.CrossTools.Count 'subsequent SDK publish preserves Cross-Tools entries'
+    Assert-Equal 1 $run6Persist.Sysroots.Count 'subsequent SDK publish preserves Sysroot entries'
 } finally {
     if ($null -eq $prevStepSummary) {
         Remove-Item Env:GITHUB_STEP_SUMMARY -ErrorAction SilentlyContinue

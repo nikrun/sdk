@@ -1,0 +1,153 @@
+name: Build Cross-Tools & Linux Sysroots
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish built cross-tools & sysroot packs to GitHub Releases'
+        required: true
+        default: true
+        type: boolean
+
+concurrency:
+  group: build-cross-tools-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-sysroots:
+    name: "Linux Sysroot (${{ matrix.target_triplet }})"
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target_triplet:
+          - x86_64-linux
+          - aarch64-linux
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Build Debian 11 (glibc 2.31) Sysroot Pack
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl xz-utils dpkg python3 ca-certificates
+          mkdir -p dist
+          ./scripts/build-linux-sysroot.sh \
+            --target-triplet "${{ matrix.target_triplet }}" \
+            --output-dir dist \
+            --work-dir .work/sysroot
+
+      - name: Upload Sysroot Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sysroot-${{ matrix.target_triplet }}
+          path: dist/nikrun-sysroot-*.zip
+          if-no-files-found: error
+
+  build-linux-cross-tools:
+    name: "Linux Cross-Tools (${{ matrix.host_triplet }})"
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host_triplet: x86_64-linux
+            runner: ubuntu-24.04
+            kind: linux
+          - host_triplet: aarch64-linux
+            runner: ubuntu-24.04-arm
+            kind: linux
+          - host_triplet: x86_64-win64
+            runner: ubuntu-24.04
+            kind: mingw
+          - host_triplet: aarch64-win64
+            runner: ubuntu-24.04
+            kind: llvm-mingw-arm64
+          - host_triplet: x86_64-darwin
+            runner: macos-15-intel
+            kind: darwin
+          - host_triplet: aarch64-darwin
+            runner: macos-15
+            kind: darwin
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Build GNU Cross-Binutils Pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          BINUTILS_VER="$(python3 -c 'import json; print(json.load(open("versions.json"))["bootstrapPackages"]["linuxBinutils"]["version"])')"
+          BINUTILS_URL="$(python3 -c 'import json; print(json.load(open("versions.json"))["bootstrapPackages"]["linuxBinutils"]["tarUrl"])')"
+          BINUTILS_FALLBACK="$(python3 -c 'import json; print(json.load(open("versions.json"))["bootstrapPackages"]["linuxBinutils"]["fallbackTarUrl"])')"
+          BINUTILS_SHA="$(python3 -c 'import json; print(json.load(open("versions.json"))["bootstrapPackages"]["linuxBinutils"]["sha512"])')"
+
+          EXTRA_ARGS=()
+          if [ "${{ matrix.kind }}" = "linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends musl-tools make gcc xz-utils curl ca-certificates binutils python3
+          elif [ "${{ matrix.kind }}" = "mingw" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends mingw-w64 make gcc xz-utils curl ca-certificates python3
+          elif [ "${{ matrix.kind }}" = "llvm-mingw-arm64" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends make gcc xz-utils curl ca-certificates python3
+            LLVM_URL="$(python3 -c 'import json; print(json.load(open("versions.json"))["bootstrapPackages"]["win64"]["llvmMingwArm64ZipUrl"])')"
+            # Use x86_64 Ubuntu llvm-mingw Linux tarball when cross-compiling on ubuntu-24.04
+            LLVM_X64_URL="${LLVM_URL//-ucrt-aarch64.zip/-ucrt-ubuntu-22.04-x86_64.tar.xz}"
+            mkdir -p .work/llvm-mingw
+            curl -fsSL "$LLVM_X64_URL" -o .work/llvm-mingw.tar.xz
+            tar -xJf .work/llvm-mingw.tar.xz -C .work/llvm-mingw
+            LLVM_BIN="$(find .work/llvm-mingw -maxdepth 2 -type d -name bin | head -n 1)"
+            export PATH="$(cd "$LLVM_BIN" && pwd):$PATH"
+            EXTRA_ARGS=(--cc "aarch64-w64-mingw32-clang" --host "aarch64-w64-mingw32")
+          elif [ "${{ matrix.kind }}" = "darwin" ]; then
+            brew install xz || true
+          fi
+
+          mkdir -p dist
+          ./scripts/build-cross-tools-linux.sh \
+            --version "$BINUTILS_VER" \
+            --url "$BINUTILS_URL" \
+            --fallback-url "$BINUTILS_FALLBACK" \
+            --sha512 "$BINUTILS_SHA" \
+            --host-triplet "${{ matrix.host_triplet }}" \
+            --output-dir dist \
+            --work-dir .work/cross-tools \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload Cross-Tools Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-tools-${{ matrix.host_triplet }}
+          path: dist/nikrun-cross-tools-*.zip
+          if-no-files-found: error
+
+  publish:
+    name: "Publish Cross-Tools & Sysroots to Release"
+    needs: [build-linux-sysroots, build-linux-cross-tools]
+    if: ${{ inputs.publish_release == true }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Download Built Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-input
+          merge-multiple: true
+
+      - name: Publish Packs & Update index.json
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./publish-release.ps1 `
+            -InputDir ./release-input `
+            -Repository "${{ github.repository }}" `
+            -ReleaseTag latest

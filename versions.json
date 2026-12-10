@@ -85,6 +85,16 @@
         "strip",
         "objcopy"
       ]
+    },
+    "linuxSysroot": {
+      "baseline": "glibc-2.31",
+      "distro": "debian-11",
+      "mirrorUrl": "https://deb.debian.org/debian",
+      "suite": "bullseye",
+      "targets": [
+        "x86_64-linux",
+        "aarch64-linux"
+      ]
     }
   },
   "compilerBinaries": {

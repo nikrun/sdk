@@ -223,21 +223,33 @@ $targetZips = @(
         Get-ChildItem -Path $InputDir -Filter 'nikrun-fpc-target-*.zip' -ErrorAction SilentlyContinue
     }
 )
+$crossToolsZips = @(
+    if (Test-Path $InputDir) {
+        Get-ChildItem -Path $InputDir -Filter 'nikrun-cross-tools-*.zip' -ErrorAction SilentlyContinue
+    }
+)
+$sysrootZips = @(
+    if (Test-Path $InputDir) {
+        Get-ChildItem -Path $InputDir -Filter 'nikrun-sysroot-*.zip' -ErrorAction SilentlyContinue
+    }
+)
 
-if ((-not $RefreshNotesOnly.IsPresent) -and ($zips.Count -eq 0) -and ($targetZips.Count -eq 0)) {
-    throw "No FPC SDK or Target Pack zip artifacts were found in '$InputDir' to publish."
+if ((-not $RefreshNotesOnly.IsPresent) -and ($zips.Count -eq 0) -and ($targetZips.Count -eq 0) -and ($crossToolsZips.Count -eq 0) -and ($sysrootZips.Count -eq 0)) {
+    throw "No FPC SDK, Target Pack, Cross-Tools, or Sysroot zip artifacts were found in '$InputDir' to publish."
 }
 
 $repoDisplay = if (-not [string]::IsNullOrWhiteSpace($Repository)) { $Repository } else { 'local' }
 if ($RefreshNotesOnly.IsPresent) {
     Write-Host "==> Refreshing release notes for '$ReleaseTag' ($repoDisplay) from existing index.json..." -ForegroundColor Cyan
 } else {
-    Write-Host "==> Preparing release '$ReleaseTag' ($repoDisplay) with $($zips.Count) SDK archive(s) and $($targetZips.Count) Target Pack archive(s)..." -ForegroundColor Cyan
+    Write-Host "==> Preparing release '$ReleaseTag' ($repoDisplay) with $($zips.Count) SDK(s), $($targetZips.Count) Target Pack(s), $($crossToolsZips.Count) Cross-Tools, $($sysrootZips.Count) Sysroot(s)..." -ForegroundColor Cyan
 }
 
 # Load existing index.json from local file or GitHub Release so partial branch/target runs merge cleanly
 $sdkMap              = [ordered]@{}
 $targetMap           = [ordered]@{}
+$crossToolsMap       = [ordered]@{}
+$sysrootMap          = [ordered]@{}
 $tempDownloadedIndex = $null
 $indexSourcePath     = $ExistingIndexPath
 
@@ -330,7 +342,52 @@ try {
                     downloadUrl = [string](Get-PropValue $entry 'downloadUrl' '')
                 }
             }
-            Write-Host "    Loaded $($sdkMap.Count) existing SDK entry/entries and $($targetMap.Count) Target Pack entry/entries from '$ReleaseTag'." -ForegroundColor Gray
+            foreach ($entry in @(Get-PropValue $existingIdx 'crossTools' @())) {
+                $hostObj = Get-PropValue $entry 'host' $null
+                if ($null -eq $hostObj) { continue }
+                $entryToolsId = [string](Get-PropValue $entry 'id' '')
+                if ([string]::IsNullOrWhiteSpace($entryToolsId)) { continue }
+                $targetsArr = @(Get-PropValue $entry 'targets' @() | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                $crossToolsMap[$entryToolsId] = [ordered]@{
+                    id          = $entryToolsId
+                    version     = [string](Get-PropValue $entry 'version' '')
+                    host        = [ordered]@{
+                        os      = [string](Get-PropValue $hostObj 'os' '')
+                        cpu     = [string](Get-PropValue $hostObj 'cpu' '')
+                        triplet = [string](Get-PropValue $hostObj 'triplet' '')
+                    }
+                    targetOs    = [string](Get-PropValue $entry 'targetOs' '')
+                    targets     = $targetsArr
+                    builtAtUtc  = ConvertTo-IsoUtc (Get-PropValue $entry 'builtAtUtc' '')
+                    fileName    = [string](Get-PropValue $entry 'fileName' '')
+                    sizeBytes   = [int64](Get-PropValue $entry 'sizeBytes' 0)
+                    sha256      = [string](Get-PropValue $entry 'sha256' '')
+                    downloadUrl = [string](Get-PropValue $entry 'downloadUrl' '')
+                }
+            }
+            foreach ($entry in @(Get-PropValue $existingIdx 'sysroots' @())) {
+                $targetObj = Get-PropValue $entry 'target' $null
+                if ($null -eq $targetObj) { continue }
+                $entrySysId = [string](Get-PropValue $entry 'id' '')
+                if ([string]::IsNullOrWhiteSpace($entrySysId)) { continue }
+                $sysrootMap[$entrySysId] = [ordered]@{
+                    id            = $entrySysId
+                    baseline      = [string](Get-PropValue $entry 'baseline' '')
+                    distro        = [string](Get-PropValue $entry 'distro' '')
+                    target        = [ordered]@{
+                        os      = [string](Get-PropValue $targetObj 'os' '')
+                        cpu     = [string](Get-PropValue $targetObj 'cpu' '')
+                        triplet = [string](Get-PropValue $targetObj 'triplet' '')
+                    }
+                    dynamicLinker = [string](Get-PropValue $entry 'dynamicLinker' '')
+                    builtAtUtc    = ConvertTo-IsoUtc (Get-PropValue $entry 'builtAtUtc' '')
+                    fileName      = [string](Get-PropValue $entry 'fileName' '')
+                    sizeBytes     = [int64](Get-PropValue $entry 'sizeBytes' 0)
+                    sha256        = [string](Get-PropValue $entry 'sha256' '')
+                    downloadUrl   = [string](Get-PropValue $entry 'downloadUrl' '')
+                }
+            }
+            Write-Host "    Loaded $($sdkMap.Count) SDK(s), $($targetMap.Count) Target Pack(s), $($crossToolsMap.Count) Cross-Tools, $($sysrootMap.Count) Sysroot(s) from '$ReleaseTag'." -ForegroundColor Gray
         } catch {
             if ($RefreshNotesOnly.IsPresent) {
                 throw "Failed to parse existing index.json: $_"
@@ -475,6 +532,93 @@ if (-not $RefreshNotesOnly.IsPresent) {
 
     Prune-BuildGroupMap -Map $sdkMap -PlatformKey 'host' -KeepCount $KeepBuilds -SupersededList $supersededAssets
     Prune-BuildGroupMap -Map $targetMap -PlatformKey 'target' -KeepCount $KeepBuilds -SupersededList $supersededAssets
+
+    foreach ($zip in $crossToolsZips) {
+        $sha256        = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $manifest      = Read-ZipManifestJson -ZipPath $zip.FullName -EntryName 'tools-manifest.json'
+        $manifestHost  = Get-PropValue $manifest 'host' $null
+        $manifestId    = [string](Get-PropValue $manifest 'id' '')
+        $manifestVer   = [string](Get-PropValue $manifest 'version' '')
+        $manifestHOs   = [string](Get-PropValue $manifestHost 'os' '')
+        $manifestHCpu  = [string](Get-PropValue $manifestHost 'cpu' '')
+        $manifestHTrip = [string](Get-PropValue $manifestHost 'triplet' '')
+        $manifestTOs   = [string](Get-PropValue $manifest 'targetOs' '')
+        $manifestTargs = @(Get-PropValue $manifest 'targets' @() | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        $manifestBuilt = ConvertTo-IsoUtc (Get-PropValue $manifest 'builtAtUtc' '')
+
+        if ([string]::IsNullOrWhiteSpace($manifestId) -or [string]::IsNullOrWhiteSpace($manifestHTrip)) {
+            throw "tools-manifest.json in $($zip.Name) is missing id or host.triplet."
+        }
+        if ($crossToolsMap.Contains($manifestId)) {
+            $replacedFile = [string]$crossToolsMap[$manifestId].fileName
+            if (-not [string]::IsNullOrWhiteSpace($replacedFile) -and ($replacedFile -ne $zip.Name)) {
+                $supersededAssets.Add($replacedFile)
+            }
+            $crossToolsMap.Remove($manifestId)
+        }
+        $downloadUrl = if (-not [string]::IsNullOrWhiteSpace($Repository)) {
+            "https://github.com/$Repository/releases/download/$ReleaseTag/$($zip.Name)"
+        } else {
+            $zip.Name
+        }
+        $crossToolsMap[$manifestId] = [ordered]@{
+            id          = $manifestId
+            version     = $manifestVer
+            host        = [ordered]@{ os = $manifestHOs; cpu = $manifestHCpu; triplet = $manifestHTrip }
+            targetOs    = $manifestTOs
+            targets     = $manifestTargs
+            builtAtUtc  = $manifestBuilt
+            fileName    = $zip.Name
+            sizeBytes   = [int64]$zip.Length
+            sha256      = $sha256
+            downloadUrl = $downloadUrl
+        }
+        Write-Host " [+] Indexed Cross-Tools $manifestId (host: $manifestHTrip, targetOs: $manifestTOs, $([math]::Round($zip.Length / 1MB, 2)) MB)" -ForegroundColor Green
+    }
+
+    foreach ($zip in $sysrootZips) {
+        $sha256         = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $manifest       = Read-ZipManifestJson -ZipPath $zip.FullName -EntryName 'sysroot-manifest.json'
+        $manifestTarget = Get-PropValue $manifest 'target' $null
+        $manifestPaths  = Get-PropValue $manifest 'paths' $null
+        $manifestId     = [string](Get-PropValue $manifest 'id' '')
+        $manifestBase   = [string](Get-PropValue $manifest 'baseline' '')
+        $manifestDistro = [string](Get-PropValue $manifest 'distro' '')
+        $manifestTOs    = [string](Get-PropValue $manifestTarget 'os' '')
+        $manifestTCpu   = [string](Get-PropValue $manifestTarget 'cpu' '')
+        $manifestTTrip  = [string](Get-PropValue $manifestTarget 'triplet' '')
+        $manifestDynLnk = [string](Get-PropValue $manifestPaths 'dynamicLinker' '')
+        $manifestBuilt  = ConvertTo-IsoUtc (Get-PropValue $manifest 'builtAtUtc' '')
+
+        if ([string]::IsNullOrWhiteSpace($manifestId) -or [string]::IsNullOrWhiteSpace($manifestTTrip)) {
+            throw "sysroot-manifest.json in $($zip.Name) is missing id or target.triplet."
+        }
+        if ($sysrootMap.Contains($manifestId)) {
+            $replacedFile = [string]$sysrootMap[$manifestId].fileName
+            if (-not [string]::IsNullOrWhiteSpace($replacedFile) -and ($replacedFile -ne $zip.Name)) {
+                $supersededAssets.Add($replacedFile)
+            }
+            $sysrootMap.Remove($manifestId)
+        }
+        $downloadUrl = if (-not [string]::IsNullOrWhiteSpace($Repository)) {
+            "https://github.com/$Repository/releases/download/$ReleaseTag/$($zip.Name)"
+        } else {
+            $zip.Name
+        }
+        $sysrootMap[$manifestId] = [ordered]@{
+            id            = $manifestId
+            baseline      = $manifestBase
+            distro        = $manifestDistro
+            target        = [ordered]@{ os = $manifestTOs; cpu = $manifestTCpu; triplet = $manifestTTrip }
+            dynamicLinker = $manifestDynLnk
+            builtAtUtc    = $manifestBuilt
+            fileName      = $zip.Name
+            sizeBytes     = [int64]$zip.Length
+            sha256        = $sha256
+            downloadUrl   = $downloadUrl
+        }
+        Write-Host " [+] Indexed Sysroot $manifestId ($manifestBase, target: $manifestTTrip, $([math]::Round($zip.Length / 1MB, 2)) MB)" -ForegroundColor Green
+    }
 }
 
 # Never delete an asset that a remaining entry still downloads
@@ -485,6 +629,16 @@ foreach ($kept in $sdkMap.Values) {
     }
 }
 foreach ($kept in $targetMap.Values) {
+    if (-not [string]::IsNullOrWhiteSpace($kept.fileName)) {
+        $keptFileNames[$kept.fileName.ToLowerInvariant()] = $true
+    }
+}
+foreach ($kept in $crossToolsMap.Values) {
+    if (-not [string]::IsNullOrWhiteSpace($kept.fileName)) {
+        $keptFileNames[$kept.fileName.ToLowerInvariant()] = $true
+    }
+}
+foreach ($kept in $sysrootMap.Values) {
     if (-not [string]::IsNullOrWhiteSpace($kept.fileName)) {
         $keptFileNames[$kept.fileName.ToLowerInvariant()] = $true
     }
@@ -510,6 +664,18 @@ $sortedTargets = @(
         @{ Expression = { [string]$_.builtAtUtc }; Descending = $true }, `
         @{ Expression = { $_.id } }
 )
+$sortedCrossTools = @(
+    $crossToolsMap.Values | Sort-Object `
+        @{ Expression = { $_.targetOs } }, `
+        @{ Expression = { $_.host.triplet } }, `
+        @{ Expression = { $_.id } }
+)
+$sortedSysroots = @(
+    $sysrootMap.Values | Sort-Object `
+        @{ Expression = { $_.baseline } }, `
+        @{ Expression = { $_.target.triplet } }, `
+        @{ Expression = { $_.id } }
+)
 
 if ($needsAssetPublish) {
     $indexObj = [ordered]@{
@@ -518,6 +684,8 @@ if ($needsAssetPublish) {
         updatedAtUtc  = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
         sdks          = $sortedSdks
         targets       = $sortedTargets
+        crossTools    = $sortedCrossTools
+        sysroots      = $sortedSysroots
     }
 
     $indexParent = Split-Path -Parent $IndexOutputPath
@@ -526,12 +694,14 @@ if ($needsAssetPublish) {
     }
     $indexJson = ($indexObj | ConvertTo-Json -Depth 6) + "`n"
     [System.IO.File]::WriteAllText($IndexOutputPath, $indexJson, [System.Text.UTF8Encoding]::new($false))
-    Write-Host "    Wrote index.json ($($sortedSdks.Count) SDKs, $($sortedTargets.Count) Target Packs) -> $IndexOutputPath" -ForegroundColor Gray
+    Write-Host "    Wrote index.json ($($sortedSdks.Count) SDKs, $($sortedTargets.Count) Target Packs, $($sortedCrossTools.Count) Cross-Tools, $($sortedSysroots.Count) Sysroots) -> $IndexOutputPath" -ForegroundColor Gray
 }
 
 $formatNotesScript = Join-Path $ScriptRoot 'format-release-notes.ps1'
 & $formatNotesScript `
     -Sdks $sortedSdks `
+    -CrossTools $sortedCrossTools `
+    -Sysroots $sortedSysroots `
     -Repository $Repository `
     -ReleaseTag $ReleaseTag `
     -VersionsPath $VersionsPath `
@@ -576,6 +746,8 @@ if ($needsAssetPublish) {
     $assetsToUpload = @()
     $assetsToUpload += @(Get-ChildItem -Path $InputDir -Filter 'nikrun-fpc-sdk-*.zip' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
     $assetsToUpload += @(Get-ChildItem -Path $InputDir -Filter 'nikrun-fpc-target-*.zip' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $assetsToUpload += @(Get-ChildItem -Path $InputDir -Filter 'nikrun-cross-tools-*.zip' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $assetsToUpload += @(Get-ChildItem -Path $InputDir -Filter 'nikrun-sysroot-*.zip' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
     $assetsToUpload += $IndexOutputPath
 
     Write-Host "==> Uploading $($assetsToUpload.Count) asset(s) to GitHub Release '$ReleaseTag'..." -ForegroundColor Cyan

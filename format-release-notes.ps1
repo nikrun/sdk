@@ -22,6 +22,14 @@ param(
     [object[]]$Sdks = @(),
 
     [Parameter()]
+    [AllowEmptyCollection()]
+    [object[]]$CrossTools = @(),
+
+    [Parameter()]
+    [AllowEmptyCollection()]
+    [object[]]$Sysroots = @(),
+
+    [Parameter()]
     [string]$Repository = '',
 
     [Parameter()]
@@ -124,6 +132,8 @@ function Format-RepoWebLink {
 }
 
 $sdkEntries = @($Sdks)
+$crossToolsEntries = @($CrossTools)
+$sysrootEntries = @($Sysroots)
 $effectiveReleaseTag = $ReleaseTag
 
 if (-not [string]::IsNullOrWhiteSpace($IndexPath)) {
@@ -133,6 +143,12 @@ if (-not [string]::IsNullOrWhiteSpace($IndexPath)) {
     $indexDoc = Get-Content -Path $IndexPath -Raw | ConvertFrom-Json
     if ($sdkEntries.Count -eq 0) {
         $sdkEntries = @(Get-PropValue $indexDoc 'sdks' @())
+    }
+    if ($crossToolsEntries.Count -eq 0) {
+        $crossToolsEntries = @(Get-PropValue $indexDoc 'crossTools' @())
+    }
+    if ($sysrootEntries.Count -eq 0) {
+        $sysrootEntries = @(Get-PropValue $indexDoc 'sysroots' @())
     }
     if ([string]::IsNullOrWhiteSpace($effectiveReleaseTag)) {
         $effectiveReleaseTag = [string](Get-PropValue $indexDoc 'releaseTag' '')
@@ -381,6 +397,11 @@ foreach ($grp in $orderedGroups) {
     }
 
     $notesLines += "| $($rowCells -join ' | ') |"
+}
+
+if ($crossToolsEntries.Count -gt 0 -or $sysrootEntries.Count -gt 0) {
+    $notesLines += ''
+    $notesLines += "Cross-compile packs indexed: **$($crossToolsEntries.Count)** Cross-Tools pack(s), **$($sysrootEntries.Count)** Target Sysroot pack(s)."
 }
 
 $markdown = ($notesLines -join "`n") + "`n"
