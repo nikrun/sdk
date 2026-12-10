@@ -223,7 +223,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: nikrun-fpc-sdk-${{ matrix.artifact_branch }}-${{ matrix.target_cpu }}-${{ matrix.target_os }}
-          path: dist/nikrun-fpc-sdk-*.zip
+          path: |
+            dist/nikrun-fpc-sdk-*.zip
+            dist/nikrun-fpc-target-*.zip
           if-no-files-found: error
           retention-days: 1
 

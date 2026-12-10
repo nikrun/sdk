@@ -29,10 +29,12 @@ param(
     [string]$Commit = '',
 
     [Parameter()]
+    [Alias('HostOs')]
     [ValidateSet('auto', 'win64', 'linux', 'darwin')]
     [string]$TargetOs = 'auto',
 
     [Parameter()]
+    [Alias('HostCpu')]
     [ValidateSet('auto', 'x86_64', 'aarch64')]
     [string]$TargetCpu = 'auto',
 
@@ -44,6 +46,9 @@ param(
 
     [Parameter()]
     [string]$LinuxBinutilsDir = '',
+
+    [Parameter()]
+    [switch]$SkipCrossCompiler,
 
     [Parameter()]
     [switch]$SkipZip,
@@ -956,20 +961,47 @@ $HostCpu = Get-HostCpu
 if ($TargetOs -eq 'auto')  { $TargetOs = $HostOs }
 if ($TargetCpu -eq 'auto') { $TargetCpu = $HostCpu }
 
-$TargetTriplet = "$TargetCpu-$TargetOs"
-if ($TargetOs -eq 'win64' -and $TargetCpu -eq 'aarch64' -and (-not $FpcMeta.SupportsWin64Arm64)) {
+$SdkHostOs      = $TargetOs
+$SdkHostCpu     = $TargetCpu
+$SdkHostTriplet = "$SdkHostCpu-$SdkHostOs"
+if ($SdkHostOs -eq 'win64' -and $SdkHostCpu -eq 'aarch64' -and (-not $FpcMeta.SupportsWin64Arm64)) {
     Write-Host " [!] Note: FPC $FpcVersion ($EffectiveBranch) does not support native aarch64-win64; targeting x86_64-win64." -ForegroundColor Yellow
-    $TargetCpu     = 'x86_64'
-    $TargetTriplet = 'x86_64-win64'
+    $TargetCpu      = 'x86_64'
+    $SdkHostCpu     = 'x86_64'
+    $SdkHostTriplet = 'x86_64-win64'
+}
+$TargetTriplet = $SdkHostTriplet
+
+$ExeExt       = if ($SdkHostOs -eq 'win64') { '.exe' } else { '' }
+$PpcName      = $VersionsConfig.compilerBinaries.$SdkHostCpu + $ExeExt
+$SdkId        = "nikrun-fpc-sdk-$FpcVersion-$gitCommitShort-$SdkHostTriplet"
+$TargetPackId = "nikrun-fpc-target-$FpcVersion-$gitCommitShort-$SdkHostTriplet"
+
+$CrossTargetCpu = if ($SdkHostCpu -eq 'aarch64') {
+    'x86_64'
+} elseif ($SdkHostCpu -eq 'x86_64') {
+    'aarch64'
+} else {
+    ''
+}
+$CrossPpcProp = if (($null -ne $VersionsConfig.PSObject.Properties['crossCompilerBinaries']) -and (-not [string]::IsNullOrWhiteSpace($CrossTargetCpu))) {
+    $VersionsConfig.crossCompilerBinaries.PSObject.Properties[$CrossTargetCpu]
+} else {
+    $null
+}
+$CrossPpcName = if ($null -ne $CrossPpcProp -and (-not [string]::IsNullOrWhiteSpace([string]$CrossPpcProp.Value))) {
+    [string]$CrossPpcProp.Value + $ExeExt
+} else {
+    ''
 }
 
-$ExeExt  = if ($TargetOs -eq 'win64') { '.exe' } else { '' }
-$PpcName = $VersionsConfig.compilerBinaries.$TargetCpu + $ExeExt
-$SdkId   = "nikrun-fpc-sdk-$FpcVersion-$gitCommitShort-$TargetTriplet"
-
 Write-Step "Nikrun FPC SDK Builder"
-Write-Info "Host System    : $HostCpu-$HostOs"
-Write-Info "Target System  : $TargetTriplet"
+Write-Info "Build Machine  : $HostCpu-$HostOs"
+Write-Info "SDK Host       : $SdkHostTriplet"
+if (-not [string]::IsNullOrWhiteSpace($CrossPpcName) -and (-not $SkipCrossCompiler)) {
+    Write-Info "Cross Compiler : $CrossPpcName (for $CrossTargetCpu)"
+}
+Write-Info "Target Pack ID : $TargetPackId"
 Write-Info "Git Repository : $EffectiveRepoUrl"
 Write-Info "Branch / Ref   : $EffectiveBranch"
 Write-Info "Commit SHA     : $gitCommitFull ($gitCommitShort)"
@@ -983,23 +1015,27 @@ if ($VerifySourceOnly) {
     Write-Success "Source verification completed (-VerifySourceOnly)."
     return [PSCustomObject]@{
         SdkId              = $SdkId
+        TargetPackId       = $TargetPackId
         FpcVersion         = $FpcVersion
         GitRepo            = $EffectiveRepoUrl
         GitRef             = $EffectiveBranch
         GitCommit          = $gitCommitFull
         GitCommitShort     = $gitCommitShort
         GitCommitDate      = $gitCommitDate
-        TargetOs           = $TargetOs
-        TargetCpu          = $TargetCpu
-        TargetTriplet      = $TargetTriplet
+        HostOs             = $SdkHostOs
+        HostCpu            = $SdkHostCpu
+        HostTriplet        = $SdkHostTriplet
+        TargetOs           = $SdkHostOs
+        TargetCpu          = $SdkHostCpu
+        TargetTriplet      = $SdkHostTriplet
         SupportsWin64Arm64 = $FpcMeta.SupportsWin64Arm64
         SourceRoot         = $srcRoot
     }
 }
 
 $StageDir   = Join-Path $WorkDir "stage\$SdkId"
-$StageBin   = Join-Path $StageDir "bin\$TargetTriplet"
-$StageUnits = Join-Path $StageDir "units\$TargetTriplet"
+$StageBin   = Join-Path $StageDir "bin\$SdkHostTriplet"
+$StageUnits = Join-Path $StageDir "units\$SdkHostTriplet"
 $StageSrc   = Join-Path $StageDir "source"
 
 if (Test-Path $StageDir) {
@@ -1216,17 +1252,128 @@ if (-not (Test-Path $StagedFpc)) {
 if (-not (Test-Path $StagedPpc)) {
     throw "Staging verification failed: $StagedPpc is missing!"
 }
-if ($TargetOs -eq $HostOs -and $TargetCpu -eq $HostCpu) {
+$CanRunStagedHostBinary = ($SdkHostOs -eq $HostOs) -and (
+    ($SdkHostCpu -eq $HostCpu) -or
+    ($HostOs -eq 'win64' -and $HostCpu -eq 'aarch64' -and $SdkHostCpu -eq 'x86_64')
+)
+if ($CanRunStagedHostBinary) {
     Test-CompilerBinary `
         -CompilerPath      $StagedPpc `
         -PathPrepend       $StageBin `
-        -ExpectedSourceOs  $TargetOs `
-        -ExpectedSourceCpu $TargetCpu `
-        -ExpectedTargetOs  $TargetOs `
-        -ExpectedTargetCpu $TargetCpu
+        -ExpectedSourceOs  $SdkHostOs `
+        -ExpectedSourceCpu $SdkHostCpu `
+        -ExpectedTargetOs  $SdkHostOs `
+        -ExpectedTargetCpu $SdkHostCpu
 }
 
-# 5. Write sdk-manifest.json (including full & short commit SHA + branch/repo metadata)
+# 4b. Build companion cross-compiler binary (ppcrossx64 / ppcrossa64) for the other CPU on this host
+$CrossCompilersMap = [ordered]@{}
+if ((-not $SkipCrossCompiler) -and (-not [string]::IsNullOrWhiteSpace($CrossTargetCpu)) -and (-not [string]::IsNullOrWhiteSpace($CrossPpcName)) -and $CanRunStagedHostBinary) {
+    Write-Step "Building companion cross-compiler $CrossPpcName (host=$SdkHostTriplet -> targetCpu=$CrossTargetCpu)..."
+    $crossMakeArgs = @(
+        "RELEASE=1",
+        "UPXPROG=echo",
+        "OVERRIDEVERSIONCHECK=1",
+        "CROSSBINDIR=",
+        "BINUTILSPREFIX="
+    )
+    if (-not [string]::IsNullOrWhiteSpace($gitCommitShort)) {
+        $crossMakeArgs += "REVSTR=$gitCommitShort"
+        $crossMakeArgs += "REVINC=force"
+    }
+
+    $crossOptList = @()
+    if ($SdkHostOs -eq 'darwin') {
+        $crossOptList += "-FD$($base.BinDir)"
+        if (Get-Command xcrun -ErrorAction SilentlyContinue) {
+            $macSdkPath = (& xcrun --show-sdk-path 2>$null | Select-Object -First 1).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($macSdkPath)) {
+                $crossOptList += "-XR$macSdkPath"
+                if (Test-Path "$macSdkPath/usr/lib") {
+                    $crossOptList += "-Fl$macSdkPath/usr/lib"
+                }
+            }
+        }
+    } elseif ($SdkHostOs -eq 'linux' -and $SdkHostCpu -eq 'aarch64') {
+        $crossOptList += "-k--defsym=__libc_csu_init=0"
+        $crossOptList += "-k--defsym=__libc_csu_fini=0"
+    }
+
+    if ($CrossTargetCpu -eq 'x86_64' -and ($SdkHostCpu -eq 'aarch64' -or $SdkHostOs -eq 'win64')) {
+        $compilerMakefileFpc = Join-Path $srcRoot 'compiler\Makefile.fpc'
+        if ((Test-Path $compilerMakefileFpc) -and (Select-String -Path $compilerMakefileFpc -Pattern 'FPC_SOFT_FPUX80' -Quiet)) {
+            $crossOptList += '-dFPC_SOFT_FPUX80'
+        }
+    }
+
+    if ($crossOptList.Count -gt 0) {
+        $crossMakeArgs += "OPT=$($crossOptList -join ' ')"
+    }
+
+    $oldCrossPath = $env:PATH
+    try {
+        if ($HostOs -eq 'win64') {
+            $env:PATH = "$($base.BinDir);$env:SystemRoot\System32;$env:SystemRoot"
+        } else {
+            $env:PATH = "$($base.BinDir):/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"
+        }
+
+        Push-Location (Join-Path $srcRoot 'compiler')
+        try {
+            $prevErrorAction = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                & $makeExe cycleclean compiler `
+                    PP="$StagedPpc" `
+                    OS_TARGET="$SdkHostOs" `
+                    CPU_TARGET="$SdkHostCpu" `
+                    PPC_TARGET="$CrossTargetCpu" `
+                    EXENAME="$CrossPpcName" `
+                    @crossMakeArgs | Out-Host
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Companion cross-compiler '$CrossPpcName' build failed with exit code $LASTEXITCODE"
+                }
+            } finally {
+                $ErrorActionPreference = $prevErrorAction
+            }
+        } finally {
+            Pop-Location
+        }
+    } finally {
+        $env:PATH = $oldCrossPath
+    }
+
+    $builtCrossPpc = Join-Path $srcRoot "compiler\$CrossPpcName"
+    if (-not (Test-Path $builtCrossPpc)) {
+        throw "Companion cross-compiler binary not found after build: $builtCrossPpc"
+    }
+    $StagedCrossPpc = Join-Path $StageBin $CrossPpcName
+    Copy-Item -Path $builtCrossPpc -Destination $StagedCrossPpc -Force
+    if ($HostOs -ne 'win64' -and (Get-Command chmod -ErrorAction SilentlyContinue)) {
+        & chmod 0755 $StagedCrossPpc
+    }
+    Test-CompilerBinary `
+        -CompilerPath      $StagedCrossPpc `
+        -PathPrepend       $StageBin `
+        -ExpectedSourceOs  $SdkHostOs `
+        -ExpectedSourceCpu $SdkHostCpu `
+        -ExpectedTargetCpu $CrossTargetCpu
+
+    $CrossCompilersMap[$CrossTargetCpu] = "bin/$SdkHostTriplet/$CrossPpcName"
+}
+
+# 5. Write sdk-manifest.json (schemaVersion 1: explicit host object + paths.crossCompilers)
+$BuiltAtUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+$PathsManifest = [ordered]@{
+    bin            = "bin/$SdkHostTriplet"
+    fpc            = "bin/$SdkHostTriplet/fpc$ExeExt"
+    ppc            = "bin/$SdkHostTriplet/$PpcName"
+    fpcmkcfg       = "bin/$SdkHostTriplet/fpcmkcfg$ExeExt"
+    units          = "units/$SdkHostTriplet"
+    rtlSource      = "source/rtl"
+    packagesSource = "source/packages"
+    crossCompilers = $CrossCompilersMap
+}
 $Manifest = [ordered]@{
     schemaVersion = 1
     id            = $SdkId
@@ -1240,73 +1387,135 @@ $Manifest = [ordered]@{
         commitShort = $gitCommitShort
         commitDate  = $gitCommitDate
     }
-    target        = [ordered]@{
-        os      = $TargetOs
-        cpu     = $TargetCpu
-        triplet = $TargetTriplet
+    host          = [ordered]@{
+        os      = $SdkHostOs
+        cpu     = $SdkHostCpu
+        triplet = $SdkHostTriplet
     }
-    builtAtUtc    = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    paths         = [ordered]@{
-        bin            = "bin/$TargetTriplet"
-        fpc            = "bin/$TargetTriplet/fpc$ExeExt"
-        ppc            = "bin/$TargetTriplet/$PpcName"
-        fpcmkcfg       = "bin/$TargetTriplet/fpcmkcfg$ExeExt"
-        units          = "units/$TargetTriplet"
-        rtlSource      = "source/rtl"
-        packagesSource = "source/packages"
-    }
+    builtAtUtc    = $BuiltAtUtc
+    paths         = $PathsManifest
 }
 $ManifestPath = Join-Path $StageDir 'sdk-manifest.json'
 $Manifest | ConvertTo-Json -Depth 5 | Set-Content -Path $ManifestPath -Encoding UTF8
 Write-Success "Created SDK manifest: $ManifestPath"
 
-# 6. Create portable ZIP archive
-$ZipFilePath = Join-Path $OutputDir "$SdkId.zip"
-if (-not $SkipZip) {
-    Write-Step "Creating portable FPC SDK archive: $ZipFilePath"
-    if (Test-Path $ZipFilePath) {
-        Remove-Item -Force $ZipFilePath
+# 5b. Stage host-independent Target Units Pack (nikrun-fpc-target-<version>-<commit>-<targetTriplet>)
+$TargetStageDir   = Join-Path $WorkDir "stage\$TargetPackId"
+$TargetStageUnits = Join-Path $TargetStageDir "units\$SdkHostTriplet"
+$TargetStageLic   = Join-Path $TargetStageDir 'licenses'
+if (Test-Path $TargetStageDir) {
+    Remove-Item -Recurse -Force $TargetStageDir
+}
+New-Item -ItemType Directory -Force -Path $TargetStageUnits, $TargetStageLic | Out-Null
+Copy-Item -Path (Join-Path $StageUnits '*') -Destination $TargetStageUnits -Recurse -Force
+foreach ($licFile in @('COPYING.FPC-RTL-Linking-Exception.txt', 'COPYING.FPC-RTL-LGPLv2.txt', 'COPYING.GPLv3.txt')) {
+    $srcLic = Join-Path $StageLicenses $licFile
+    if (Test-Path $srcLic) {
+        Copy-Item -Path $srcLic -Destination (Join-Path $TargetStageLic $licFile) -Force
     }
+}
+$TargetNoticeText = @(
+    "Nikrun Free Pascal Target Units Pack ($TargetPackId)"
+    "==================================================="
+    ""
+    "Upstream Free Pascal Source Repository : $EffectiveRepoUrl"
+    "Upstream Git Branch / Ref              : $EffectiveBranch"
+    "Upstream Git Commit SHA                : $gitCommitFull"
+    "Target Triplet                         : $SdkHostTriplet"
+    ""
+    "Component Licenses:"
+    "- Free Pascal RTL & Standard Packages  : Modified GNU LGPL v2.0 with Static Linking Exception (see COPYING.FPC)"
+    "- Nikrun SDK Build Pipeline            : GNU General Public License v3.0 or later (https://github.com/nikrun/sdk)"
+) -join "`n"
+[System.IO.File]::WriteAllText((Join-Path $TargetStageLic 'THIRD-PARTY-NOTICES.txt'), $TargetNoticeText + "`n", [System.Text.UTF8Encoding]::new($false))
 
-    if ($HostOs -ne 'win64' -and (Get-Command chmod -ErrorAction SilentlyContinue)) {
-        & chmod -R +x $StageBin | Out-Host
+$TargetManifest = [ordered]@{
+    schemaVersion = 1
+    id            = $TargetPackId
+    fpc           = [ordered]@{
+        version = $FpcVersion
+    }
+    git           = [ordered]@{
+        repo        = $EffectiveRepoUrl
+        ref         = $EffectiveBranch
+        commit      = $gitCommitFull
+        commitShort = $gitCommitShort
+        commitDate  = $gitCommitDate
+    }
+    target        = [ordered]@{
+        os      = $SdkHostOs
+        cpu     = $SdkHostCpu
+        triplet = $SdkHostTriplet
+    }
+    builtAtUtc    = $BuiltAtUtc
+    paths         = [ordered]@{
+        units = "units/$SdkHostTriplet"
+    }
+}
+$TargetManifestPath = Join-Path $TargetStageDir 'target-manifest.json'
+$TargetManifest | ConvertTo-Json -Depth 5 | Set-Content -Path $TargetManifestPath -Encoding UTF8
+Write-Success "Created Target Pack manifest: $TargetManifestPath"
+
+function New-PortableZipArchive {
+    param(
+        [Parameter(Mandatory)][string]$SourceDir,
+        [Parameter(Mandatory)][string]$ArchivePath,
+        [Parameter(Mandatory)][string]$Label
+    )
+    Write-Step "Creating portable $Label archive: $ArchivePath"
+    if (Test-Path $ArchivePath) {
+        Remove-Item -Force $ArchivePath
     }
 
     if ($HostOs -eq 'win64' -and (Get-Command tar.exe -ErrorAction SilentlyContinue)) {
-        Push-Location $StageDir
+        Push-Location $SourceDir
         try {
-            & tar.exe -a -cf $ZipFilePath * | Out-Host
+            & tar.exe -a -cf $ArchivePath * | Out-Host
             if ($LASTEXITCODE -ne 0) {
-                throw "tar.exe failed to create zip archive"
+                throw "tar.exe failed to create zip archive $ArchivePath"
             }
         } finally {
             Pop-Location
         }
     } elseif ($HostOs -ne 'win64' -and (Get-Command zip -ErrorAction SilentlyContinue)) {
-        Push-Location $StageDir
+        Push-Location $SourceDir
         try {
-            & zip -rq $ZipFilePath . | Out-Host
+            & zip -rq $ArchivePath . | Out-Host
             if ($LASTEXITCODE -ne 0) {
-                throw "zip failed to create archive"
+                throw "zip failed to create archive $ArchivePath"
             }
         } finally {
             Pop-Location
         }
     } else {
-        Compress-Archive -Path (Join-Path $StageDir '*') -DestinationPath $ZipFilePath -Force
+        Compress-Archive -Path (Join-Path $SourceDir '*') -DestinationPath $ArchivePath -Force
     }
 
-    $Hash = (Get-FileHash -Path $ZipFilePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $hash = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sizeMb = [math]::Round((Get-Item $ArchivePath).Length / 1MB, 2)
+    Write-Success "Archive created: $ArchivePath ($sizeMb MB)"
+    Write-Success "SHA256         : $hash"
+}
 
-    $ZipSizeMb = [math]::Round((Get-Item $ZipFilePath).Length / 1MB, 2)
-    Write-Success "Archive created: $ZipFilePath ($ZipSizeMb MB)"
-    Write-Success "SHA256         : $Hash"
+# 6. Create portable ZIP archives (Host SDK + Target Units Pack)
+$ZipFilePath       = Join-Path $OutputDir "$SdkId.zip"
+$TargetPackZipPath = Join-Path $OutputDir "$TargetPackId.zip"
+if (-not $SkipZip) {
+    if ($HostOs -ne 'win64' -and (Get-Command chmod -ErrorAction SilentlyContinue)) {
+        & chmod -R +x $StageBin | Out-Host
+    }
+    New-PortableZipArchive -SourceDir $StageDir -ArchivePath $ZipFilePath -Label 'FPC SDK'
+    New-PortableZipArchive -SourceDir $TargetStageDir -ArchivePath $TargetPackZipPath -Label 'Target Units Pack'
 }
 
 Write-Host "`nFPC SDK build completed successfully!" -ForegroundColor Green
 return [PSCustomObject]@{
-    SdkId       = $SdkId
-    StageDir    = $StageDir
-    ZipFilePath = if (-not $SkipZip) { $ZipFilePath } else { $null }
-    Manifest    = $Manifest
+    SdkId             = $SdkId
+    StageDir          = $StageDir
+    ZipFilePath       = if (-not $SkipZip) { $ZipFilePath } else { $null }
+    Manifest          = $Manifest
+    TargetPackId      = $TargetPackId
+    TargetStageDir    = $TargetStageDir
+    TargetPackZipPath = if (-not $SkipZip) { $TargetPackZipPath } else { $null }
+    TargetManifest    = $TargetManifest
 }

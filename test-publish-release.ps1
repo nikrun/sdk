@@ -59,9 +59,67 @@ function New-FakeSdkZip {
     $short   = $Commit.Substring(0, 8)
     $sdkId   = "nikrun-fpc-sdk-$FpcVersion-$short-$Triplet"
     $cpu, $os = $Triplet -split '-', 2
+    $crossCpu = if ($cpu -eq 'aarch64') { 'x86_64' } else { 'aarch64' }
+    $crossBin = if ($os -eq 'win64') { "bin/$Triplet/ppcross" + $(if ($crossCpu -eq 'x86_64') { 'x64.exe' } else { 'a64.exe' }) } else { "bin/$Triplet/ppcross" + $(if ($crossCpu -eq 'x86_64') { 'x64' } else { 'a64' }) }
     $manifest = [ordered]@{
         schemaVersion = 1
         id            = $sdkId
+        fpc           = [ordered]@{
+            version = $FpcVersion
+        }
+        git           = [ordered]@{
+            repo        = 'https://gitlab.com/freepascal.org/fpc/source.git'
+            ref         = $GitRef
+            commit      = $Commit
+            commitShort = $short
+            commitDate  = '2026-11-29T21:23:42Z'
+        }
+        host          = [ordered]@{
+            os      = $os
+            cpu     = $cpu
+            triplet = $Triplet
+        }
+        builtAtUtc    = $BuiltAtUtc
+        paths         = [ordered]@{
+            crossCompilers = [ordered]@{
+                $crossCpu = $crossBin
+            }
+        }
+    }
+    $zipPath = Join-Path $Dir "$sdkId.zip"
+    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+    $archive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $entry  = $archive.CreateEntry('sdk-manifest.json')
+        $writer = [System.IO.StreamWriter]::new($entry.Open(), [System.Text.UTF8Encoding]::new($false))
+        try {
+            # Unique content per build, so every archive has its own SHA-256
+            $writer.Write(($manifest | ConvertTo-Json -Depth 5))
+        } finally {
+            $writer.Dispose()
+        }
+    } finally {
+        $archive.Dispose()
+    }
+    $sha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    return [PSCustomObject]@{ SdkId = $sdkId; FileName = "$sdkId.zip"; Sha256 = $sha; Short = $short }
+}
+
+function New-FakeTargetZip {
+    param(
+        [string]$Dir,
+        [string]$FpcVersion,
+        [string]$Commit,
+        [string]$Triplet,
+        [string]$BuiltAtUtc,
+        [string]$GitRef = 'main'
+    )
+    $short   = $Commit.Substring(0, 8)
+    $targetId = "nikrun-fpc-target-$FpcVersion-$short-$Triplet"
+    $cpu, $os = $Triplet -split '-', 2
+    $manifest = [ordered]@{
+        schemaVersion = 1
+        id            = $targetId
         fpc           = [ordered]@{
             version = $FpcVersion
         }
@@ -78,15 +136,17 @@ function New-FakeSdkZip {
             triplet = $Triplet
         }
         builtAtUtc    = $BuiltAtUtc
+        paths         = [ordered]@{
+            units = "units/$Triplet"
+        }
     }
-    $zipPath = Join-Path $Dir "$sdkId.zip"
+    $zipPath = Join-Path $Dir "$targetId.zip"
     if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
     $archive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
     try {
-        $entry  = $archive.CreateEntry('sdk-manifest.json')
+        $entry  = $archive.CreateEntry('target-manifest.json')
         $writer = [System.IO.StreamWriter]::new($entry.Open(), [System.Text.UTF8Encoding]::new($false))
         try {
-            # Unique content per build, so every archive has its own SHA-256
             $writer.Write(($manifest | ConvertTo-Json -Depth 4))
         } finally {
             $writer.Dispose()
@@ -95,7 +155,7 @@ function New-FakeSdkZip {
         $archive.Dispose()
     }
     $sha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    return [PSCustomObject]@{ SdkId = $sdkId; FileName = "$sdkId.zip"; Sha256 = $sha; Short = $short }
+    return [PSCustomObject]@{ TargetId = $targetId; FileName = "$targetId.zip"; Sha256 = $sha; Short = $short }
 }
 
 # Runs publish-release.ps1 -DryRun on InputDir, merging ExistingIndex; returns the raw and parsed index,
@@ -121,18 +181,26 @@ function Invoke-Publish {
     }
     $output = (& $PublishScript @params 6>&1 | Out-String)
     $raw    = [System.IO.File]::ReadAllText($indexPath)
+    $parsed = $raw | ConvertFrom-Json
     return [PSCustomObject]@{
-        Path   = $indexPath
-        Raw    = $raw
-        Sdks   = @(($raw | ConvertFrom-Json).sdks)
-        Notes  = [System.IO.File]::ReadAllText($notesPath)
-        Output = $output
+        Path          = $indexPath
+        Raw           = $raw
+        SchemaVersion = $parsed.schemaVersion
+        Sdks          = @($parsed.sdks)
+        Targets       = @($parsed.targets)
+        Notes         = [System.IO.File]::ReadAllText($notesPath)
+        Output        = $output
     }
 }
 
 function Get-Entry {
     param([object]$Run, [string]$SdkId)
     return @($Run.Sdks | Where-Object { $_.id -eq $SdkId })
+}
+
+function Get-TargetEntry {
+    param([object]$Run, [string]$TargetId)
+    return @($Run.Targets | Where-Object { $_.id -eq $TargetId })
 }
 
 # Raw text of a string field of one entry (pwsh 7 would turn dates into [DateTime] when parsing)
@@ -164,12 +232,19 @@ $fakeStepSummary = Join-Path $script:WorkDir 'step-summary.md'
 $env:GITHUB_STEP_SUMMARY = $fakeStepSummary
 
 try {
-    Write-Host '==> Run 1: first build of 3.3.1 x86_64-linux and aarch64-darwin' -ForegroundColor Cyan
+    Write-Host '==> Run 1: first build of 3.3.1 x86_64-linux and aarch64-darwin (SDKs + Target Packs)' -ForegroundColor Cyan
     $in1   = New-InputDir 'in1'
     $a1    = New-FakeSdkZip -Dir $in1 -FpcVersion '3.3.1' -Commit (New-Commit 'a') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-01T00:10:00Z'
+    $t1    = New-FakeTargetZip -Dir $in1 -FpcVersion '3.3.1' -Commit (New-Commit 'a') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-01T00:10:00Z'
     $mac1  = New-FakeSdkZip -Dir $in1 -FpcVersion '3.3.1' -Commit (New-Commit 'f') -Triplet 'aarch64-darwin' -BuiltAtUtc '2026-12-01T00:20:00Z'
+    $tmac1 = New-FakeTargetZip -Dir $in1 -FpcVersion '3.3.1' -Commit (New-Commit 'f') -Triplet 'aarch64-darwin' -BuiltAtUtc '2026-12-01T00:20:00Z'
     $run1  = Invoke-Publish -Name 'run1' -InputDir $in1
-    Assert-Equal 2 $run1.Sdks.Count 'run 1 indexes both archives'
+    Assert-Equal 1 $run1.SchemaVersion 'run 1 writes schemaVersion 1'
+    Assert-Equal 2 $run1.Sdks.Count 'run 1 indexes both SDK archives'
+    Assert-Equal 2 $run1.Targets.Count 'run 1 indexes both Target Pack archives'
+    Assert-Equal 'x86_64-linux' (Get-Entry $run1 $a1.SdkId)[0].host.triplet 'run 1 records host.triplet on SDK entry'
+    Assert-Equal 'aarch64' (Get-Entry $run1 $a1.SdkId)[0].crossCpus[0] 'run 1 records crossCpus on SDK entry'
+    Assert-Equal "$($UrlPrefix)$($t1.FileName)" (Get-TargetEntry $run1 $t1.TargetId)[0].downloadUrl 'run 1 download URL names target pack archive'
     Assert-Equal "$($UrlPrefix)$($a1.FileName)" (Get-RawField $run1 $a1.SdkId 'downloadUrl') 'run 1 download URL names the archive of the commit'
     Assert-Equal $a1.Sha256 (Get-RawField $run1 $a1.SdkId 'sha256') 'run 1 computes sha256 of the first archive'
     Assert-Equal $mac1.Sha256 (Get-RawField $run1 $mac1.SdkId 'sha256') 'run 1 computes sha256 of the second archive'
@@ -180,8 +255,10 @@ try {
     Write-Host '==> Run 2: rebuild of x86_64-linux from a new commit keeps the old build' -ForegroundColor Cyan
     $in2  = New-InputDir 'in2'
     $a2   = New-FakeSdkZip -Dir $in2 -FpcVersion '3.3.1' -Commit (New-Commit 'b') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-02T00:10:00Z'
+    $t2   = New-FakeTargetZip -Dir $in2 -FpcVersion '3.3.1' -Commit (New-Commit 'b') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-02T00:10:00Z'
     $run2 = Invoke-Publish -Name 'run2' -InputDir $in2 -ExistingIndex $run1.Path
-    Assert-Equal 3 $run2.Sdks.Count 'run 2 keeps the earlier builds next to the new one'
+    Assert-Equal 3 $run2.Sdks.Count 'run 2 keeps the earlier SDK builds next to the new one'
+    Assert-Equal 3 $run2.Targets.Count 'run 2 keeps the earlier Target Pack builds next to the new one'
     Assert-Equal 1 @(Get-Entry $run2 $a1.SdkId).Count 'run 2 keeps the pinned older build'
     Assert-Equal 1 @(Get-Entry $run2 $a2.SdkId).Count 'run 2 adds the new build'
     foreach ($field in 'id', 'commit', 'sha256', 'builtAtUtc', 'downloadUrl') {
@@ -194,19 +271,22 @@ try {
     Assert-True ($run2.Notes.Contains($a2.Short)) 'run 2 notes show the newest commit'
     Assert-True (-not $run2.Notes.Contains($a1.Short)) 'run 2 notes leave the older build out of the table'
     # nik picks the highest builtAtUtc as plain text; it must be the new build
-    $linux = @($run2.Sdks | Where-Object { $_.target.triplet -eq 'x86_64-linux' } | ForEach-Object { Get-RawField $run2 $_.id 'builtAtUtc' } | Sort-Object -Descending)
+    $linux = @($run2.Sdks | Where-Object { $_.host.triplet -eq 'x86_64-linux' } | ForEach-Object { Get-RawField $run2 $_.id 'builtAtUtc' } | Sort-Object -Descending)
     Assert-Equal '2026-12-02T00:10:00Z' $linux[0] 'run 2 newest builtAtUtc by text order is the new build'
 
     Write-Host '==> Run 3: -KeepBuilds 2 prunes the oldest build and its assets' -ForegroundColor Cyan
     $in3  = New-InputDir 'in3'
     $a3   = New-FakeSdkZip -Dir $in3 -FpcVersion '3.3.1' -Commit (New-Commit 'c') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-03T00:10:00Z'
+    $t3   = New-FakeTargetZip -Dir $in3 -FpcVersion '3.3.1' -Commit (New-Commit 'c') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-03T00:10:00Z'
     $run3 = Invoke-Publish -Name 'run3' -InputDir $in3 -ExistingIndex $run2.Path -KeepBuilds 2
-    Assert-Equal 0 @(Get-Entry $run3 $a1.SdkId).Count 'run 3 prunes the oldest build'
+    Assert-Equal 0 @(Get-Entry $run3 $a1.SdkId).Count 'run 3 prunes the oldest SDK build'
+    Assert-Equal 0 @(Get-TargetEntry $run3 $t1.TargetId).Count 'run 3 prunes the oldest Target Pack build'
     Assert-Equal 1 @(Get-Entry $run3 $a2.SdkId).Count 'run 3 keeps the second newest build'
     Assert-Equal 1 @(Get-Entry $run3 $a3.SdkId).Count 'run 3 adds the new build'
     Assert-Equal 1 @(Get-Entry $run3 $mac1.SdkId).Count 'run 3 leaves other triplets alone'
-    Assert-True ($run3.Output -match 'Would remove 1 ') 'run 3 removes exactly one asset'
-    Assert-True ($run3.Output.Contains($a1.FileName) -and (-not $run3.Output.Contains('.sha256'))) 'run 3 removes only the archive of the pruned build'
+    Assert-Equal 1 @(Get-TargetEntry $run3 $tmac1.TargetId).Count 'run 3 leaves other target pack triplets alone'
+    Assert-True ($run3.Output -match 'Would remove 2 ') 'run 3 removes both pruned archives (SDK + Target Pack)'
+    Assert-True ($run3.Output.Contains($a1.FileName) -and $run3.Output.Contains($t1.FileName) -and (-not $run3.Output.Contains('.sha256'))) 'run 3 removes only the archives of the pruned build'
 
     Write-Host '==> Run 4: rebuild of the same commit replaces its entry' -ForegroundColor Cyan
     $in4  = New-InputDir 'in4'
@@ -238,11 +318,12 @@ try {
         "commitShort": "dddddddd",
         "commitDate": "05/15/2021 15:38:31"
       },
-      "target": {
+      "host": {
         "os": "linux",
         "cpu": "x86_64",
         "triplet": "x86_64-linux"
       },
+      "crossCpus": ["aarch64"],
       "builtAtUtc": "11/13/2026 08:30:24",
       "fileName": "nikrun-fpc-sdk-3.3.1-dddddddd-x86_64-linux.zip",
       "sizeBytes": 1,
@@ -276,7 +357,7 @@ try {
         "commit": "9999999999999999999999999999999999999999",
         "commitShort": "99999999"
       },
-      "target": {
+      "host": {
         "triplet": "x86_64-linux"
       },
       "builtAtUtc": "01/02/2027 00:10:00",

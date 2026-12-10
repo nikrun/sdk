@@ -172,38 +172,38 @@ if ($null -ne $versionsCfg) {
     }
 }
 
-# index.json keeps older builds for nik.lock pins; the table shows the newest per (version, branch, target)
-$newestByTarget = [ordered]@{}
+# index.json keeps older builds for nik.lock pins; the table shows the newest per (version, branch, host)
+$newestByHost = [ordered]@{}
 foreach ($s in $sdkEntries) {
-    $sFpc    = Get-PropValue $s 'fpc' $null
-    $sGit    = Get-PropValue $s 'git' $null
-    $sTarget = Get-PropValue $s 'target' $null
+    $sFpc  = Get-PropValue $s 'fpc' $null
+    $sGit  = Get-PropValue $s 'git' $null
+    $sHost = Get-PropValue $s 'host' $null
     $cellKey = ('{0}|{1}|{2}' -f [string](Get-PropValue $sFpc 'version' ''), [string](Get-PropValue $sGit 'ref' ''),
-        [string](Get-PropValue $sTarget 'triplet' '')).ToLowerInvariant()
-    if ($newestByTarget.Contains($cellKey)) {
-        $current = $newestByTarget[$cellKey]
+        [string](Get-PropValue $sHost 'triplet' '')).ToLowerInvariant()
+    if ($newestByHost.Contains($cellKey)) {
+        $current = $newestByHost[$cellKey]
         $cmp = [string]::CompareOrdinal((Get-BuiltAtSortKey (Get-PropValue $s 'builtAtUtc' '')),
             (Get-BuiltAtSortKey (Get-PropValue $current 'builtAtUtc' '')))
         if ($cmp -le 0) { continue }
     }
-    $newestByTarget[$cellKey] = $s
+    $newestByHost[$cellKey] = $s
 }
 
 $sortedSdks = @(
-    $newestByTarget.Values | Sort-Object `
+    $newestByHost.Values | Sort-Object `
         @{ Expression = { [string](Get-PropValue (Get-PropValue $_ 'fpc' $null) 'version' '') } }, `
-        @{ Expression = { [string](Get-PropValue (Get-PropValue $_ 'target' $null) 'os' '') } }, `
-        @{ Expression = { [string](Get-PropValue (Get-PropValue $_ 'target' $null) 'cpu' '') } }, `
+        @{ Expression = { [string](Get-PropValue (Get-PropValue $_ 'host' $null) 'os' '') } }, `
+        @{ Expression = { [string](Get-PropValue (Get-PropValue $_ 'host' $null) 'cpu' '') } }, `
         @{ Expression = { [string](Get-PropValue $_ 'id' '') } }
 )
 
 $sdkGroupsMap   = @{}
 $presentTargets = @{}
 foreach ($s in $sortedSdks) {
-    $sFpc    = Get-PropValue $s 'fpc' $null
-    $sGit    = Get-PropValue $s 'git' $null
-    $sTarget = Get-PropValue $s 'target' $null
-    $triplet = [string](Get-PropValue $sTarget 'triplet' '')
+    $sFpc  = Get-PropValue $s 'fpc' $null
+    $sGit  = Get-PropValue $s 'git' $null
+    $sHost = Get-PropValue $s 'host' $null
+    $triplet = [string](Get-PropValue $sHost 'triplet' '')
     if (-not [string]::IsNullOrWhiteSpace($triplet)) {
         $presentTargets[$triplet] = $true
     }
@@ -265,7 +265,7 @@ $headerCells   = @('Version', 'Date', 'Git') + $targetHeaders
 $alignCells    = @(':---', ':---', ':---') + @($targetColumns | ForEach-Object { '---:' })
 
 $notesLines = @(
-    "Prebuilt, zero-config Free Pascal SDK archives including compiler, binutils, precompiled ``.ppu`` units, and clean ``rtl`` & ``packages`` source trees. Machine-readable registry with SHA-256 checksums: $indexRef. The table lists the newest build per target; ``index.json`` also keeps earlier builds, so SDKs pinned in ``nik.lock`` stay installable."
+    "Prebuilt, zero-config Free Pascal SDK archives including compiler, companion cross-compiler, binutils, precompiled ``.ppu`` units, and clean ``rtl`` & ``packages`` source trees, plus host-independent target unit packs (``nikrun-fpc-target-*.zip``) for cross-compilation. Machine-readable registry with SHA-256 checksums: $indexRef. The table lists the newest Host SDK build per platform; ``index.json`` also keeps target unit packs and earlier builds, so SDKs pinned in ``nik.lock`` stay installable."
     ''
     "| $($headerCells -join ' | ') |"
     "| $($alignCells -join ' | ') |"
@@ -356,8 +356,8 @@ foreach ($grp in $orderedGroups) {
 
     $byTarget = @{}
     foreach ($it in $items) {
-        $itTarget = Get-PropValue $it 'target' $null
-        $t = [string](Get-PropValue $itTarget 'triplet' '')
+        $itHost = Get-PropValue $it 'host' $null
+        $t = [string](Get-PropValue $itHost 'triplet' '')
         if (-not [string]::IsNullOrWhiteSpace($t)) {
             $byTarget[$t] = $it
         }

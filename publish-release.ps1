@@ -143,13 +143,15 @@ function ConvertTo-IsoUtc {
 function Read-ZipManifestJson {
     param(
         [Parameter(Mandatory = $true)]
-        [string]$ZipPath
+        [string]$ZipPath,
+        [Parameter()]
+        [string]$EntryName = 'sdk-manifest.json'
     )
     $archive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
     try {
-        $entry = $archive.GetEntry('sdk-manifest.json')
+        $entry = $archive.GetEntry($EntryName)
         if ($null -eq $entry) {
-            throw "sdk-manifest.json missing inside $([System.IO.Path]::GetFileName($ZipPath))"
+            throw "$EntryName missing inside $([System.IO.Path]::GetFileName($ZipPath))"
         }
         $stream = $entry.Open()
         try {
@@ -168,6 +170,45 @@ function Read-ZipManifestJson {
     }
 }
 
+function Prune-BuildGroupMap {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [System.Collections.IDictionary]$Map,
+        [Parameter(Mandatory = $true)]
+        [string]$PlatformKey,
+        [Parameter(Mandatory = $true)]
+        [int]$KeepCount,
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [System.Collections.Generic.List[string]]$SupersededList
+    )
+    $groups = [ordered]@{}
+    foreach ($candidate in $Map.Values) {
+        $platObj = $candidate[$PlatformKey]
+        $groupKey = ('{0}|{1}' -f $candidate.fpc.version, $platObj.triplet).ToLowerInvariant()
+        if (-not $groups.Contains($groupKey)) {
+            $groups[$groupKey] = [System.Collections.Generic.List[object]]::new()
+        }
+        $groups[$groupKey].Add($candidate)
+    }
+    foreach ($groupKey in $groups.Keys) {
+        $newestFirst = @(
+            $groups[$groupKey] | Sort-Object `
+                @{ Expression = { [string]$_.builtAtUtc }; Descending = $true }, `
+                @{ Expression = { [string]$_.id }; Ascending = $true }
+        )
+        for ($i = $KeepCount; $i -lt $newestFirst.Count; $i++) {
+            $pruned = $newestFirst[$i]
+            Write-Host " [-] Pruned $($pruned.id) (built $($pruned.builtAtUtc); keeping $KeepCount per version and $PlatformKey)" -ForegroundColor DarkGray
+            if (-not [string]::IsNullOrWhiteSpace($pruned.fileName)) {
+                $SupersededList.Add($pruned.fileName)
+            }
+            $Map.Remove([string]$pruned.id)
+        }
+    }
+}
+
 if (-not $RefreshNotesOnly.IsPresent) {
     New-Item -ItemType Directory -Force -Path $InputDir | Out-Null
 }
@@ -177,20 +218,26 @@ $zips = @(
         Get-ChildItem -Path $InputDir -Filter 'nikrun-fpc-sdk-*.zip' -ErrorAction SilentlyContinue
     }
 )
+$targetZips = @(
+    if (Test-Path $InputDir) {
+        Get-ChildItem -Path $InputDir -Filter 'nikrun-fpc-target-*.zip' -ErrorAction SilentlyContinue
+    }
+)
 
-if ((-not $RefreshNotesOnly.IsPresent) -and ($zips.Count -eq 0)) {
-    throw "No FPC SDK zip artifacts were found in '$InputDir' to publish."
+if ((-not $RefreshNotesOnly.IsPresent) -and ($zips.Count -eq 0) -and ($targetZips.Count -eq 0)) {
+    throw "No FPC SDK or Target Pack zip artifacts were found in '$InputDir' to publish."
 }
 
 $repoDisplay = if (-not [string]::IsNullOrWhiteSpace($Repository)) { $Repository } else { 'local' }
 if ($RefreshNotesOnly.IsPresent) {
     Write-Host "==> Refreshing release notes for '$ReleaseTag' ($repoDisplay) from existing index.json..." -ForegroundColor Cyan
 } else {
-    Write-Host "==> Preparing release '$ReleaseTag' ($repoDisplay) with $($zips.Count) SDK archive(s)..." -ForegroundColor Cyan
+    Write-Host "==> Preparing release '$ReleaseTag' ($repoDisplay) with $($zips.Count) SDK archive(s) and $($targetZips.Count) Target Pack archive(s)..." -ForegroundColor Cyan
 }
 
 # Load existing index.json from local file or GitHub Release so partial branch/target runs merge cleanly
 $sdkMap              = [ordered]@{}
+$targetMap           = [ordered]@{}
 $tempDownloadedIndex = $null
 $indexSourcePath     = $ExistingIndexPath
 
@@ -208,35 +255,69 @@ if ([string]::IsNullOrWhiteSpace($indexSourcePath) -and -not [string]::IsNullOrW
     }
 }
 
+function Convert-IndexEntryGit {
+    param([object]$GitObj)
+    $gitRepoVal        = [string](Get-PropValue $GitObj 'repo' '')
+    $gitCommitVal      = [string](Get-PropValue $GitObj 'commit' '')
+    $gitCommitShortVal = [string](Get-PropValue $GitObj 'commitShort' '')
+    if ([string]::IsNullOrWhiteSpace($gitCommitShortVal) -and $gitCommitVal.Length -ge 8) {
+        $gitCommitShortVal = $gitCommitVal.Substring(0, 8)
+    }
+    return [ordered]@{
+        repo        = $gitRepoVal
+        ref         = [string](Get-PropValue $GitObj 'ref' '')
+        commit      = $gitCommitVal
+        commitShort = $gitCommitShortVal
+        commitDate  = ConvertTo-IsoUtc (Get-PropValue $GitObj 'commitDate' '')
+    }
+}
+
 try {
     if (-not [string]::IsNullOrWhiteSpace($indexSourcePath) -and (Test-Path $indexSourcePath)) {
         try {
             $existingIdx = Get-Content -Path $indexSourcePath -Raw | ConvertFrom-Json
             foreach ($entry in @(Get-PropValue $existingIdx 'sdks' @())) {
-                $fpcObj            = Get-PropValue $entry 'fpc' $null
-                $gitObj            = Get-PropValue $entry 'git' $null
-                $targetObj         = Get-PropValue $entry 'target' $null
-                $gitRepoVal        = [string](Get-PropValue $gitObj 'repo' '')
-                $gitCommitVal      = [string](Get-PropValue $gitObj 'commit' '')
-                $gitCommitShortVal = [string](Get-PropValue $gitObj 'commitShort' '')
-                if ([string]::IsNullOrWhiteSpace($gitCommitShortVal) -and $gitCommitVal.Length -ge 8) {
-                    $gitCommitShortVal = $gitCommitVal.Substring(0, 8)
-                }
-                $gitCommitDateVal  = ConvertTo-IsoUtc (Get-PropValue $gitObj 'commitDate' '')
-                $entrySdkId        = [string](Get-PropValue $entry 'id' '')
+                $fpcObj     = Get-PropValue $entry 'fpc' $null
+                $gitObj     = Get-PropValue $entry 'git' $null
+                $hostObj    = Get-PropValue $entry 'host' $null
+                if ($null -eq $hostObj) { continue }
+                $entrySdkId = [string](Get-PropValue $entry 'id' '')
+                if ([string]::IsNullOrWhiteSpace($entrySdkId)) { continue }
+                $crossCpus  = @(Get-PropValue $entry 'crossCpus' @() | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)
 
                 $sdkMap[$entrySdkId] = [ordered]@{
                     id          = $entrySdkId
                     fpc         = [ordered]@{
                         version = [string](Get-PropValue $fpcObj 'version' '')
                     }
-                    git         = [ordered]@{
-                        repo        = $gitRepoVal
-                        ref         = [string](Get-PropValue $gitObj 'ref' '')
-                        commit      = $gitCommitVal
-                        commitShort = $gitCommitShortVal
-                        commitDate  = $gitCommitDateVal
+                    git         = Convert-IndexEntryGit -GitObj $gitObj
+                    host        = [ordered]@{
+                        os      = [string](Get-PropValue $hostObj 'os' '')
+                        cpu     = [string](Get-PropValue $hostObj 'cpu' '')
+                        triplet = [string](Get-PropValue $hostObj 'triplet' '')
                     }
+                    crossCpus   = $crossCpus
+                    builtAtUtc  = ConvertTo-IsoUtc (Get-PropValue $entry 'builtAtUtc' '')
+                    fileName    = [string](Get-PropValue $entry 'fileName' '')
+                    sizeBytes   = [int64](Get-PropValue $entry 'sizeBytes' 0)
+                    sha256      = [string](Get-PropValue $entry 'sha256' '')
+                    downloadUrl = [string](Get-PropValue $entry 'downloadUrl' '')
+                }
+            }
+            foreach ($entry in @(Get-PropValue $existingIdx 'targets' @())) {
+                $fpcObj        = Get-PropValue $entry 'fpc' $null
+                $gitObj        = Get-PropValue $entry 'git' $null
+                $targetObj     = Get-PropValue $entry 'target' $null
+                if ($null -eq $targetObj) { continue }
+                $entryTargetId = [string](Get-PropValue $entry 'id' '')
+                if ([string]::IsNullOrWhiteSpace($entryTargetId)) { continue }
+
+                $targetMap[$entryTargetId] = [ordered]@{
+                    id          = $entryTargetId
+                    fpc         = [ordered]@{
+                        version = [string](Get-PropValue $fpcObj 'version' '')
+                    }
+                    git         = Convert-IndexEntryGit -GitObj $gitObj
                     target      = [ordered]@{
                         os      = [string](Get-PropValue $targetObj 'os' '')
                         cpu     = [string](Get-PropValue $targetObj 'cpu' '')
@@ -249,7 +330,7 @@ try {
                     downloadUrl = [string](Get-PropValue $entry 'downloadUrl' '')
                 }
             }
-            Write-Host "    Loaded $($sdkMap.Count) existing SDK entry/entries from '$ReleaseTag'." -ForegroundColor Gray
+            Write-Host "    Loaded $($sdkMap.Count) existing SDK entry/entries and $($targetMap.Count) Target Pack entry/entries from '$ReleaseTag'." -ForegroundColor Gray
         } catch {
             if ($RefreshNotesOnly.IsPresent) {
                 throw "Failed to parse existing index.json: $_"
@@ -271,33 +352,36 @@ $supersededAssets = [System.Collections.Generic.List[string]]::new()
 
 if (-not $RefreshNotesOnly.IsPresent) {
     foreach ($zip in $zips) {
-        $sha256 = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-
-        $manifest           = Read-ZipManifestJson -ZipPath $zip.FullName
+        $sha256             = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $manifest           = Read-ZipManifestJson -ZipPath $zip.FullName -EntryName 'sdk-manifest.json'
         $manifestFpc        = Get-PropValue $manifest 'fpc' $null
         $manifestGit        = Get-PropValue $manifest 'git' $null
-        $manifestTarget     = Get-PropValue $manifest 'target' $null
+        $manifestHost       = Get-PropValue $manifest 'host' $null
+        $manifestPaths      = Get-PropValue $manifest 'paths' $null
         $manifestSdkId      = [string](Get-PropValue $manifest 'id' '')
         $manifestFpcVer     = [string](Get-PropValue $manifestFpc 'version' '')
-        $manifestGitRepo    = [string](Get-PropValue $manifestGit 'repo' '')
-        $manifestGitRef     = [string](Get-PropValue $manifestGit 'ref' '')
-        $manifestGitCommit  = [string](Get-PropValue $manifestGit 'commit' '')
-        $manifestShortSha   = [string](Get-PropValue $manifestGit 'commitShort' '')
-        if ([string]::IsNullOrWhiteSpace($manifestShortSha) -and $manifestGitCommit.Length -ge 8) {
-            $manifestShortSha = $manifestGitCommit.Substring(0, 8)
-        }
-        $manifestCommitDate = ConvertTo-IsoUtc (Get-PropValue $manifestGit 'commitDate' '')
-        $manifestTargetOs   = [string](Get-PropValue $manifestTarget 'os' '')
-        $manifestTargetCpu  = [string](Get-PropValue $manifestTarget 'cpu' '')
-        $manifestTriplet    = [string](Get-PropValue $manifestTarget 'triplet' '')
+        $manifestHostOs     = [string](Get-PropValue $manifestHost 'os' '')
+        $manifestHostCpu    = [string](Get-PropValue $manifestHost 'cpu' '')
+        $manifestHostTriplet = [string](Get-PropValue $manifestHost 'triplet' '')
         $manifestBuiltAt    = ConvertTo-IsoUtc (Get-PropValue $manifest 'builtAtUtc' '')
+        $crossCompilersObj  = Get-PropValue $manifestPaths 'crossCompilers' $null
+        $crossCpus          = @(
+            if ($null -ne $crossCompilersObj) {
+                if ($crossCompilersObj -is [System.Collections.IDictionary]) {
+                    $crossCompilersObj.Keys | ForEach-Object { [string]$_ }
+                } else {
+                    $crossCompilersObj.PSObject.Properties.Name | ForEach-Object { [string]$_ }
+                }
+            }
+        ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique
 
         if ([string]::IsNullOrWhiteSpace($manifestSdkId)) {
             throw "sdk-manifest.json in $($zip.Name) has no id."
         }
+        if ($null -eq $manifestHost -or [string]::IsNullOrWhiteSpace($manifestHostTriplet)) {
+            throw "sdk-manifest.json in $($zip.Name) is missing host.triplet."
+        }
 
-        # Older builds of the same version and triplet stay; only a rebuild of the same id (same commit)
-        # replaces its entry. Pruning to -KeepBuilds follows after all archives are merged.
         if ($sdkMap.Contains($manifestSdkId)) {
             $replacedFile = [string]$sdkMap[$manifestSdkId].fileName
             if (-not [string]::IsNullOrWhiteSpace($replacedFile) -and ($replacedFile -ne $zip.Name)) {
@@ -312,18 +396,69 @@ if (-not $RefreshNotesOnly.IsPresent) {
             $zip.Name
         }
 
+        $gitEntry = Convert-IndexEntryGit -GitObj $manifestGit
         $sdkMap[$manifestSdkId] = [ordered]@{
             id          = $manifestSdkId
             fpc         = [ordered]@{
                 version = $manifestFpcVer
             }
-            git         = [ordered]@{
-                repo        = $manifestGitRepo
-                ref         = $manifestGitRef
-                commit      = $manifestGitCommit
-                commitShort = $manifestShortSha
-                commitDate  = $manifestCommitDate
+            git         = $gitEntry
+            host        = [ordered]@{
+                os      = $manifestHostOs
+                cpu     = $manifestHostCpu
+                triplet = $manifestHostTriplet
             }
+            crossCpus   = @($crossCpus)
+            builtAtUtc  = $manifestBuiltAt
+            fileName    = $zip.Name
+            sizeBytes   = [int64]$zip.Length
+            sha256      = $sha256
+            downloadUrl = $downloadUrl
+        }
+        Write-Host " [+] Indexed SDK $manifestSdkId (branch: $($gitEntry.ref), commit: $($gitEntry.commitShort), $([math]::Round($zip.Length / 1MB, 2)) MB)" -ForegroundColor Green
+    }
+
+    foreach ($zip in $targetZips) {
+        $sha256               = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $manifest             = Read-ZipManifestJson -ZipPath $zip.FullName -EntryName 'target-manifest.json'
+        $manifestFpc          = Get-PropValue $manifest 'fpc' $null
+        $manifestGit          = Get-PropValue $manifest 'git' $null
+        $manifestTarget       = Get-PropValue $manifest 'target' $null
+        $manifestTargetId     = [string](Get-PropValue $manifest 'id' '')
+        $manifestFpcVer       = [string](Get-PropValue $manifestFpc 'version' '')
+        $manifestTargetOs     = [string](Get-PropValue $manifestTarget 'os' '')
+        $manifestTargetCpu    = [string](Get-PropValue $manifestTarget 'cpu' '')
+        $manifestTriplet      = [string](Get-PropValue $manifestTarget 'triplet' '')
+        $manifestBuiltAt      = ConvertTo-IsoUtc (Get-PropValue $manifest 'builtAtUtc' '')
+
+        if ([string]::IsNullOrWhiteSpace($manifestTargetId)) {
+            throw "target-manifest.json in $($zip.Name) has no id."
+        }
+        if ($null -eq $manifestTarget -or [string]::IsNullOrWhiteSpace($manifestTriplet)) {
+            throw "target-manifest.json in $($zip.Name) is missing target.triplet."
+        }
+
+        if ($targetMap.Contains($manifestTargetId)) {
+            $replacedFile = [string]$targetMap[$manifestTargetId].fileName
+            if (-not [string]::IsNullOrWhiteSpace($replacedFile) -and ($replacedFile -ne $zip.Name)) {
+                $supersededAssets.Add($replacedFile)
+            }
+            $targetMap.Remove($manifestTargetId)
+        }
+
+        $downloadUrl = if (-not [string]::IsNullOrWhiteSpace($Repository)) {
+            "https://github.com/$Repository/releases/download/$ReleaseTag/$($zip.Name)"
+        } else {
+            $zip.Name
+        }
+
+        $gitEntry = Convert-IndexEntryGit -GitObj $manifestGit
+        $targetMap[$manifestTargetId] = [ordered]@{
+            id          = $manifestTargetId
+            fpc         = [ordered]@{
+                version = $manifestFpcVer
+            }
+            git         = $gitEntry
             target      = [ordered]@{
                 os      = $manifestTargetOs
                 cpu     = $manifestTargetCpu
@@ -335,39 +470,21 @@ if (-not $RefreshNotesOnly.IsPresent) {
             sha256      = $sha256
             downloadUrl = $downloadUrl
         }
-        Write-Host " [+] Indexed $manifestSdkId (branch: $manifestGitRef, commit: $manifestShortSha, $([math]::Round($zip.Length / 1MB, 2)) MB)" -ForegroundColor Green
+        Write-Host " [+] Indexed Target Pack $manifestTargetId (branch: $($gitEntry.ref), commit: $($gitEntry.commitShort), $([math]::Round($zip.Length / 1MB, 2)) MB)" -ForegroundColor Green
     }
 
-    # Keep the newest -KeepBuilds builds per (fpc.version, target.triplet), the key nik resolves builds by.
-    # builtAtUtc is ISO 8601 UTC, so ordinal string order is time order.
-    $buildGroups = [ordered]@{}
-    foreach ($candidate in $sdkMap.Values) {
-        $groupKey = ('{0}|{1}' -f $candidate.fpc.version, $candidate.target.triplet).ToLowerInvariant()
-        if (-not $buildGroups.Contains($groupKey)) {
-            $buildGroups[$groupKey] = [System.Collections.Generic.List[object]]::new()
-        }
-        $buildGroups[$groupKey].Add($candidate)
-    }
-    foreach ($groupKey in $buildGroups.Keys) {
-        $newestFirst = @(
-            $buildGroups[$groupKey] | Sort-Object `
-                @{ Expression = { [string]$_.builtAtUtc }; Descending = $true }, `
-                @{ Expression = { [string]$_.id }; Ascending = $true }
-        )
-        for ($i = $KeepBuilds; $i -lt $newestFirst.Count; $i++) {
-            $pruned = $newestFirst[$i]
-            Write-Host " [-] Pruned $($pruned.id) (built $($pruned.builtAtUtc); keeping $KeepBuilds per version and target)" -ForegroundColor DarkGray
-            if (-not [string]::IsNullOrWhiteSpace($pruned.fileName)) {
-                $supersededAssets.Add($pruned.fileName)
-            }
-            $sdkMap.Remove([string]$pruned.id)
-        }
-    }
+    Prune-BuildGroupMap -Map $sdkMap -PlatformKey 'host' -KeepCount $KeepBuilds -SupersededList $supersededAssets
+    Prune-BuildGroupMap -Map $targetMap -PlatformKey 'target' -KeepCount $KeepBuilds -SupersededList $supersededAssets
 }
 
 # Never delete an asset that a remaining entry still downloads
 $keptFileNames = @{}
 foreach ($kept in $sdkMap.Values) {
+    if (-not [string]::IsNullOrWhiteSpace($kept.fileName)) {
+        $keptFileNames[$kept.fileName.ToLowerInvariant()] = $true
+    }
+}
+foreach ($kept in $targetMap.Values) {
     if (-not [string]::IsNullOrWhiteSpace($kept.fileName)) {
         $keptFileNames[$kept.fileName.ToLowerInvariant()] = $true
     }
@@ -379,6 +496,14 @@ $staleAssets = @(
 $needsAssetPublish = (-not $RefreshNotesOnly.IsPresent)
 $sortedSdks = @(
     $sdkMap.Values | Sort-Object `
+        @{ Expression = { $_.fpc.version } }, `
+        @{ Expression = { $_.host.os } }, `
+        @{ Expression = { $_.host.cpu } }, `
+        @{ Expression = { [string]$_.builtAtUtc }; Descending = $true }, `
+        @{ Expression = { $_.id } }
+)
+$sortedTargets = @(
+    $targetMap.Values | Sort-Object `
         @{ Expression = { $_.fpc.version } }, `
         @{ Expression = { $_.target.os } }, `
         @{ Expression = { $_.target.cpu } }, `
@@ -392,6 +517,7 @@ if ($needsAssetPublish) {
         releaseTag    = $ReleaseTag
         updatedAtUtc  = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
         sdks          = $sortedSdks
+        targets       = $sortedTargets
     }
 
     $indexParent = Split-Path -Parent $IndexOutputPath
@@ -400,7 +526,7 @@ if ($needsAssetPublish) {
     }
     $indexJson = ($indexObj | ConvertTo-Json -Depth 6) + "`n"
     [System.IO.File]::WriteAllText($IndexOutputPath, $indexJson, [System.Text.UTF8Encoding]::new($false))
-    Write-Host "    Wrote index.json ($($sortedSdks.Count) SDK entries) -> $IndexOutputPath" -ForegroundColor Gray
+    Write-Host "    Wrote index.json ($($sortedSdks.Count) SDKs, $($sortedTargets.Count) Target Packs) -> $IndexOutputPath" -ForegroundColor Gray
 }
 
 $formatNotesScript = Join-Path $ScriptRoot 'format-release-notes.ps1'
@@ -449,6 +575,7 @@ if ($viewExit -ne 0) {
 if ($needsAssetPublish) {
     $assetsToUpload = @()
     $assetsToUpload += @(Get-ChildItem -Path $InputDir -Filter 'nikrun-fpc-sdk-*.zip' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $assetsToUpload += @(Get-ChildItem -Path $InputDir -Filter 'nikrun-fpc-target-*.zip' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
     $assetsToUpload += $IndexOutputPath
 
     Write-Host "==> Uploading $($assetsToUpload.Count) asset(s) to GitHub Release '$ReleaseTag'..." -ForegroundColor Cyan

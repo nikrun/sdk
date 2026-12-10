@@ -92,6 +92,10 @@
     "aarch64": "ppca64",
     "i386": "ppc386"
   },
+  "crossCompilerBinaries": {
+    "x86_64": "ppcrossx64",
+    "aarch64": "ppcrossa64"
+  },
   "targetRunners": {
     "x86_64-win64": "windows-latest",
     "aarch64-win64": "windows-11-arm",

@@ -16,7 +16,10 @@ param(
     [string]$InstallRoot = '',
 
     [Parameter()]
-    [string]$SdkPath = ''
+    [string]$SdkPath = '',
+
+    [Parameter()]
+    [string]$TargetPackZipPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,11 +36,11 @@ if ([string]::IsNullOrWhiteSpace($SdkPath)) {
 
     if ([string]::IsNullOrWhiteSpace($ZipPath)) {
         $DistDir   = Join-Path $RepoRoot 'dist'
-        $LatestZip = Get-ChildItem -Path $DistDir -Filter 'nikrun-fpc-*.zip' -ErrorAction SilentlyContinue |
+        $LatestZip = Get-ChildItem -Path $DistDir -Filter 'nikrun-fpc-sdk-*.zip' -ErrorAction SilentlyContinue |
                      Sort-Object LastWriteTime -Descending |
                      Select-Object -First 1
         if ($null -eq $LatestZip) {
-            throw "No nikrun-fpc-*.zip found in $DistDir. Run .\build.ps1 first."
+            throw "No nikrun-fpc-sdk-*.zip found in $DistDir. Run .\build.ps1 first."
         }
         $ZipPath = $LatestZip.FullName
     }
@@ -82,7 +85,7 @@ if ([string]::IsNullOrWhiteSpace($SdkPath)) {
     $UnitsDir = Join-Path $SdkPath $Manifest.paths.units
     $FpcCfg   = Join-Path $BinDir 'fpc.cfg'
 
-    if ($Manifest.target.os -ne 'win64' -and (Get-Command chmod -ErrorAction SilentlyContinue)) {
+    if ($Manifest.host.os -ne 'win64' -and (Get-Command chmod -ErrorAction SilentlyContinue)) {
         & chmod -R +x $BinDir
     }
 
@@ -90,9 +93,9 @@ if ([string]::IsNullOrWhiteSpace($SdkPath)) {
     $NormalizedUnits = $UnitsDir.Replace('\', '/')
 
     $ExtraPlatformCfg = ""
-    if ($Manifest.target.os -eq 'darwin') {
+    if ($Manifest.host.os -eq 'darwin') {
         $darwinLines = @()
-        $minMacOs = if ($Manifest.target.cpu -eq 'aarch64') { '11.0' } else { '10.15' }
+        $minMacOs = if ($Manifest.host.cpu -eq 'aarch64') { '11.0' } else { '10.15' }
         $darwinLines += "-WM$minMacOs"
         if (Get-Command xcrun -ErrorAction SilentlyContinue) {
             $macSdk = (& xcrun --show-sdk-path 2>$null | Select-Object -First 1).Trim()
@@ -107,11 +110,11 @@ if ([string]::IsNullOrWhiteSpace($SdkPath)) {
             $darwinLines += "-FD/Library/Developer/CommandLineTools/usr/bin"
         }
         $ExtraPlatformCfg = "`n# macOS SDK sysroot, library stubs, and toolchain paths`n" + ($darwinLines -join "`n")
-    } elseif ($Manifest.target.os -eq 'linux') {
+    } elseif ($Manifest.host.os -eq 'linux') {
         $linuxLibLines = @()
         foreach ($candidate in @(
-            "/lib/$($Manifest.target.cpu)-linux-gnu",
-            "/usr/lib/$($Manifest.target.cpu)-linux-gnu",
+            "/lib/$($Manifest.host.cpu)-linux-gnu",
+            "/usr/lib/$($Manifest.host.cpu)-linux-gnu",
             "/lib64",
             "/usr/lib64",
             "/lib",
@@ -128,7 +131,7 @@ if ([string]::IsNullOrWhiteSpace($SdkPath)) {
                 $linuxLibLines += "-Fl$gccLibDir"
             }
         }
-        if ($Manifest.target.cpu -eq 'aarch64') {
+        if ($Manifest.host.cpu -eq 'aarch64') {
             $linuxLibLines += "-k--defsym=__libc_csu_init=0"
             $linuxLibLines += "-k--defsym=__libc_csu_fini=0"
         }
@@ -141,7 +144,7 @@ if ([string]::IsNullOrWhiteSpace($SdkPath)) {
     $CfgContent = @"
 # ==============================================================================
 # Nikrun Portable FreePascal SDK Configuration (Auto-generated)
-# SDK: $($Manifest.id) (FPC $($Manifest.fpc.version), $($Manifest.target.triplet))
+# SDK: $($Manifest.id) (FPC $($Manifest.fpc.version), $($Manifest.host.triplet))
 # ==============================================================================
 
 # Default to Object Pascal mode with AnsiStrings unless overridden in source
@@ -224,7 +227,7 @@ foreach ($item in @(
     Write-Host " [OK] Verified $($item.Name): $($item.Path)" -ForegroundColor Green
 }
 
-if ($Manifest.target.os -eq 'linux') {
+if ($Manifest.host.os -eq 'linux') {
     Write-Host "`n==> Verifying bundled static Linux binutils in $BinDir..." -ForegroundColor Cyan
     foreach ($tool in @('as', 'ld', 'ar', 'strip', 'objcopy')) {
         $toolPath = Join-Path $BinDir $tool
@@ -250,6 +253,34 @@ if ($Manifest.target.os -eq 'linux') {
             throw "Test failed: $toolPath --version exited with $LASTEXITCODE"
         }
         Write-Host " [OK] Verified static binutils tool: $tool" -ForegroundColor Green
+    }
+}
+
+# Verify bundled companion cross-compilers (paths.crossCompilers)
+$CrossCompilersProp = $Manifest.paths.PSObject.Properties['crossCompilers']
+if ($null -ne $CrossCompilersProp -and $null -ne $CrossCompilersProp.Value) {
+    foreach ($ccProp in $CrossCompilersProp.Value.PSObject.Properties) {
+        $ccCpu = [string]$ccProp.Name
+        $ccRel = [string]$ccProp.Value
+        $ccBin = Join-Path $SdkPath $ccRel
+        if (-not (Test-Path -LiteralPath $ccBin -PathType Leaf)) {
+            throw "Test failed: Companion cross-compiler for '$ccCpu' missing at $ccBin"
+        }
+        $SavedCcPath = $env:PATH
+        try {
+            $env:PATH = "$BinDir$([System.IO.Path]::PathSeparator)$env:PATH"
+            $ccInfo = (& $ccBin -iVSPTPSOTO 2>&1 | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) {
+                throw "Test failed: '$ccBin -iVSPTPSOTO' exited with $LASTEXITCODE ($ccInfo)"
+            }
+            $ccParts = @($ccInfo -split '\s+' | Where-Object { $_ -ne '' })
+            if ($ccParts.Count -lt 5 -or $ccParts[1] -ne $Manifest.host.cpu -or $ccParts[2] -ne $ccCpu -or $ccParts[3] -ne $Manifest.host.os) {
+                throw "Test failed: Unexpected cross-compiler identity for '$ccBin': '$ccInfo' (expected host=$($Manifest.host.cpu)-$($Manifest.host.os), targetCpu=$ccCpu)"
+            }
+            Write-Host " [OK] Verified companion cross-compiler ($ccCpu): $ccBin ($ccInfo)" -ForegroundColor Green
+        } finally {
+            $env:PATH = $SavedCcPath
+        }
     }
 }
 
@@ -304,13 +335,13 @@ begin
 end.
 "@ | Set-Content -Path $SmokePas -Encoding UTF8
 
-$ExeExt   = if ($Manifest.target.os -eq 'win64') { '.exe' } else { '' }
+$ExeExt   = if ($Manifest.host.os -eq 'win64') { '.exe' } else { '' }
 $SmokeExe = Join-Path $TestBinDir "smoketest$ExeExt"
 
 Write-Host "`n==> Compiling smoke test (DEBUG) with isolated FPC SDK..." -ForegroundColor Cyan
 $SavedPath = $env:PATH
 try {
-    if ($Manifest.target.os -eq 'linux') {
+    if ($Manifest.host.os -eq 'linux') {
         $env:PATH = $BinDir
     }
     & $FpcBin -n "@$FpcCfg" -dDEBUG "-FE$TestBinDir" "-FU$TestCacheDir" $SmokePas
@@ -343,7 +374,7 @@ $ReleaseBinDir   = Join-Path $TestWorkDir 'bin-release'
 New-Item -ItemType Directory -Force -Path $ReleaseCacheDir, $ReleaseBinDir | Out-Null
 $SavedPath = $env:PATH
 try {
-    if ($Manifest.target.os -eq 'linux') {
+    if ($Manifest.host.os -eq 'linux') {
         $env:PATH = $BinDir
     }
     & $FpcBin -n "@$FpcCfg" -dRELEASE "-FE$ReleaseBinDir" "-FU$ReleaseCacheDir" $SmokePas
@@ -367,10 +398,10 @@ if ($ReleaseParsed.status -ne 'ok' -or $ReleaseParsed.answer -ne 42) {
     throw "Unexpected release smoke test output: $ReleaseOutput"
 }
 
-if ($Manifest.target.os -eq 'linux') {
+if ($Manifest.host.os -eq 'linux') {
     $crtCandidates = @(
-        "/usr/lib/$($Manifest.target.cpu)-linux-gnu/crt1.o",
-        "/lib/$($Manifest.target.cpu)-linux-gnu/crt1.o",
+        "/usr/lib/$($Manifest.host.cpu)-linux-gnu/crt1.o",
+        "/lib/$($Manifest.host.cpu)-linux-gnu/crt1.o",
         '/usr/lib64/crt1.o',
         '/usr/lib/crt1.o'
     )
@@ -417,3 +448,97 @@ end.
 }
 
 Write-Host " [OK] FPC SDK Smoke Test PASSED (FPC $($Parsed.compilerVersion) on $($Parsed.targetCpu)-$($Parsed.targetOs))!" -ForegroundColor Green
+
+if (-not [string]::IsNullOrWhiteSpace($TargetPackZipPath)) {
+    if (-not (Test-Path -LiteralPath $TargetPackZipPath -PathType Leaf)) {
+        throw "Target pack archive not found: $TargetPackZipPath"
+    }
+    Write-Host "`n==> Cross-compiling smoke test with Target Units Pack: $TargetPackZipPath" -ForegroundColor Cyan
+    $TargetExtractDir = Join-Path $TestWorkDir 'target-pack'
+    New-Item -ItemType Directory -Force -Path $TargetExtractDir | Out-Null
+    if (($env:OS -match 'Windows') -and (Get-Command tar.exe -ErrorAction SilentlyContinue)) {
+        & tar.exe -xf $TargetPackZipPath -C $TargetExtractDir
+        if ($LASTEXITCODE -ne 0) { throw "Failed to extract $TargetPackZipPath via tar.exe" }
+    } elseif (Get-Command unzip -ErrorAction SilentlyContinue) {
+        & unzip -q $TargetPackZipPath -d $TargetExtractDir
+        if ($LASTEXITCODE -ne 0) { throw "Failed to extract $TargetPackZipPath via unzip" }
+    } else {
+        Expand-Archive -Path $TargetPackZipPath -DestinationPath $TargetExtractDir -Force
+    }
+
+    $TargetManifestPath = Join-Path $TargetExtractDir 'target-manifest.json'
+    if (-not (Test-Path $TargetManifestPath)) {
+        throw "target-manifest.json missing in $TargetPackZipPath"
+    }
+    $TargetManifest = Get-Content $TargetManifestPath -Raw | ConvertFrom-Json
+    $TgtOs          = [string]$TargetManifest.target.os
+    $TgtCpu         = [string]$TargetManifest.target.cpu
+    $TgtTriplet     = [string]$TargetManifest.target.triplet
+    $TgtUnitsDir    = (Join-Path $TargetExtractDir $TargetManifest.paths.units).Replace('\', '/')
+
+    if ($TgtCpu -eq $Manifest.host.cpu) {
+        $CrossPpcBin = Join-Path $SdkPath $Manifest.paths.ppc
+    } else {
+        $ccRelProp = $Manifest.paths.crossCompilers.PSObject.Properties[$TgtCpu]
+        if ($null -eq $ccRelProp) {
+            throw "Host SDK $($Manifest.id) does not bundle a cross-compiler for '$TgtCpu'."
+        }
+        $CrossPpcBin = Join-Path $SdkPath ([string]$ccRelProp.Value)
+    }
+
+    $CrossCacheDir = Join-Path $TestWorkDir ".cache-cross-$TgtTriplet"
+    $CrossBinDir   = Join-Path $TestWorkDir "bin-cross-$TgtTriplet"
+    $CrossCfgPath  = Join-Path $TestWorkDir "fpc-cross-$TgtTriplet.cfg"
+    New-Item -ItemType Directory -Force -Path $CrossCacheDir, $CrossBinDir | Out-Null
+
+    $CrossCfgLines = @(
+        '-Mobjfpc', '-Sh', '-Sc', '-Si',
+        "-T$TgtOs",
+        "-Fu$TgtUnitsDir",
+        "-Fu$TgtUnitsDir/*",
+        "-Fu$TgtUnitsDir/rtl",
+        "-FD$NormalizedBin",
+        "-Fl$TgtUnitsDir"
+    )
+    if ($TgtOs -eq 'win64' -and $TgtCpu -eq 'x86_64') {
+        $CrossCfgLines += '-Xi'
+    } else {
+        throw "Stage 1 SDK test.ps1 cross-smoke currently supports x86_64-win64 target pack (got '$TgtTriplet')."
+    }
+    $CrossCfgLines | Set-Content -Path $CrossCfgPath -Encoding ASCII
+
+    $CrossExe = Join-Path $CrossBinDir 'smoketest.exe'
+    $SavedCrossPath = $env:PATH
+    try {
+        $env:PATH = "$BinDir$([System.IO.Path]::PathSeparator)$env:PATH"
+        & $CrossPpcBin -n "@$CrossCfgPath" -gl "-FE$CrossBinDir" "-FU$CrossCacheDir" $SmokePas
+        if ($LASTEXITCODE -ne 0) {
+            throw "Cross-compile smoke test for $TgtTriplet failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        $env:PATH = $SavedCrossPath
+    }
+
+    if (-not (Test-Path $CrossExe)) {
+        throw "Cross-compiled executable not found at $CrossExe"
+    }
+    $bytes = [System.IO.File]::ReadAllBytes($CrossExe)
+    $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
+    $machine = [BitConverter]::ToUInt16($bytes, $peOff + 4)
+    if ($machine -ne 0x8664) {
+        throw "Expected PE machine 0x8664 (x86_64) for $CrossExe, got 0x$($machine.ToString('X4'))."
+    }
+    Write-Host " [OK] Verified cross-compiled PE header machine 0x$($machine.ToString('X4')): $CrossExe" -ForegroundColor Green
+
+    if ($env:OS -match 'Windows') {
+        $CrossOut = & $CrossExe
+        if ($LASTEXITCODE -ne 0) {
+            throw "Cross-compiled binary execution failed with exit code $LASTEXITCODE"
+        }
+        $CrossParsed = $CrossOut | ConvertFrom-Json
+        if ($CrossParsed.status -ne 'ok' -or $CrossParsed.answer -ne 42 -or $CrossParsed.targetCpu -ne 'x86_64' -or $CrossParsed.targetOs -ne 'win64') {
+            throw "Unexpected cross-compiled smoke output: $CrossOut"
+        }
+        Write-Host " [OK] Cross-Compile Smoke Test PASSED ($($Manifest.host.triplet) -> $($CrossParsed.targetCpu)-$($CrossParsed.targetOs))!" -ForegroundColor Green
+    }
+}

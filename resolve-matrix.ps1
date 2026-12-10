@@ -147,7 +147,8 @@ if ([string]::IsNullOrWhiteSpace($selectedRaw) -or $selectedRaw.ToLowerInvariant
 }
 
 # Load existing index.json when incremental update check is active
-$existingSdks = @()
+$existingSdks    = @()
+$existingTargets = @()
 if ($onlyIfUpdated) {
     $tempDownloadedIndex = $null
     $indexToRead         = $ExistingIndexPath
@@ -169,9 +170,10 @@ if ($onlyIfUpdated) {
     try {
         if (-not [string]::IsNullOrWhiteSpace($indexToRead) -and (Test-Path $indexToRead)) {
             try {
-                $existingIdx  = Get-Content -Path $indexToRead -Raw | ConvertFrom-Json
-                $existingSdks = @(Get-PropValue $existingIdx 'sdks' @())
-                Write-Host "Loaded $($existingSdks.Count) published SDK entry/entries for update comparison." -ForegroundColor Cyan
+                $existingIdx     = Get-Content -Path $indexToRead -Raw | ConvertFrom-Json
+                $existingSdks    = @(Get-PropValue $existingIdx 'sdks' @())
+                $existingTargets = @(Get-PropValue $existingIdx 'targets' @())
+                Write-Host "Loaded $($existingSdks.Count) published SDK entry/entries and $($existingTargets.Count) Target Pack(s) for update comparison." -ForegroundColor Cyan
             } catch {
                 Write-Warning "Could not parse existing index.json; treating all branches as needing build."
             }
@@ -260,7 +262,15 @@ foreach ($branchName in $selectedBranches) {
         $branchTotal++
 
         if ($onlyIfUpdated) {
-            $alreadyPublished = $existingSdks | Where-Object {
+            $alreadyPublishedSdk = $existingSdks | Where-Object {
+                $entryGit  = Get-PropValue $_ 'git' $null
+                $entryHost = Get-PropValue $_ 'host' $null
+                ([string](Get-PropValue $entryGit 'ref' '') -eq $branchName) -and
+                ([string](Get-PropValue $entryHost 'triplet' '') -eq $triplet) -and
+                (([string](Get-PropValue $entryGit 'commit' '')).ToLowerInvariant() -eq $remoteCommit)
+            } | Select-Object -First 1
+
+            $alreadyPublishedTarget = $existingTargets | Where-Object {
                 $entryGit    = Get-PropValue $_ 'git' $null
                 $entryTarget = Get-PropValue $_ 'target' $null
                 ([string](Get-PropValue $entryGit 'ref' '') -eq $branchName) -and
@@ -268,7 +278,7 @@ foreach ($branchName in $selectedBranches) {
                 (([string](Get-PropValue $entryGit 'commit' '')).ToLowerInvariant() -eq $remoteCommit)
             } | Select-Object -First 1
 
-            if ($null -ne $alreadyPublished) {
+            if (($null -ne $alreadyPublishedSdk) -and ($null -ne $alreadyPublishedTarget)) {
                 continue
             }
         }
