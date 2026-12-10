@@ -119,7 +119,7 @@ jobs:
             --host-triplet "${{ matrix.host_triplet }}" \
             --output-dir dist \
             --work-dir .work/cross-tools \
-            "${EXTRA_ARGS[@]}"
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 
       - name: Upload Cross-Tools Artifact
         uses: actions/upload-artifact@v4
