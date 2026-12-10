@@ -259,6 +259,13 @@ build_target_binutils() {
     if [ -n "$HOST_ARG" ]; then
         cfg_args+=("--host=$HOST_ARG")
     fi
+    local zlib_cfg_target="configure-zlib"
+    local zlib_all_target="all-zlib"
+    if [ "$HOST_OS" = "darwin" ]; then
+        cfg_args+=("--with-system-zlib")
+        zlib_cfg_target=""
+        zlib_all_target=""
+    fi
 
     (
         cd "$build_dir"
@@ -272,10 +279,10 @@ build_target_binutils() {
     nproc_val="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
     echo "==> Building static GNU Binutils for $target_triplet ($nproc_val jobs)..."
     make -C "$build_dir" -j"$nproc_val" MAKEINFO=true \
-        configure-bfd configure-opcodes configure-libiberty configure-zlib configure-libsframe \
+        configure-bfd configure-opcodes configure-libiberty $zlib_cfg_target configure-libsframe \
         configure-libctf configure-gas configure-ld configure-binutils
     make -C "$build_dir" -j"$nproc_val" MAKEINFO=true \
-        all-bfd all-opcodes all-libiberty all-zlib all-libsframe all-libctf
+        all-bfd all-opcodes all-libiberty $zlib_all_target all-libsframe all-libctf
     make -C "$build_dir" -j"$nproc_val" MAKEINFO=true LDFLAGS="$MAKE_LINK_LDFLAGS" \
         all-gas all-ld all-binutils
 
