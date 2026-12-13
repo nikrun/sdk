@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-    Installs a built Nikrun FreePascal SDK archive locally, generates fpc.cfg, and runs an end-to-end smoke test.
+    Installs a built Nikrun Compiler archive (Free Pascal SDK component) locally, generates fpc.cfg, and runs an end-to-end smoke test.
 
 .EXAMPLE
     .\test.ps1
     .\test.ps1 -ZipPath .\dist\nikrun-fpc-sdk-3.2.4-66940ee6-x86_64-win64.zip
-    .\test.ps1 -SdkPath "$env:USERPROFILE\.nikrun\sdks\nikrun-fpc-sdk-3.2.4-66940ee6-x86_64-win64"
+    .\test.ps1 -SdkPath "$env:USERPROFILE\.nikrun\sdk\compilers\nikrun-fpc-sdk-3.2.4-66940ee6-x86_64-win64"
 #>
 [CmdletBinding()]
 param(
@@ -19,7 +19,7 @@ param(
     [string]$SdkPath = '',
 
     [Parameter()]
-    [string]$TargetPackZipPath = ''
+    [string]$TargetUnitsZipPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,11 +27,39 @@ $ScriptRoot = $PSScriptRoot
 $RepoRoot   = $ScriptRoot
 Set-StrictMode -Version Latest
 
+# Reads <Dir>/component.json and checks schemaVersion 1 and the expected SDK component kind
+function Read-ComponentJson {
+    param(
+        [Parameter(Mandatory = $true)][string]$Dir,
+        [Parameter(Mandatory = $true)][string]$ExpectedKind
+    )
+    $kindLabels = @{ compiler = 'Compiler'; targetunits = 'Target Units'; crosstools = 'Cross-Tools'; sysroot = 'Sysroot' }
+    $path = Join-Path $Dir 'component.json'
+    if (-not (Test-Path $path)) {
+        throw "Test failed: component.json missing in $Dir"
+    }
+    $doc = Get-Content $path -Raw | ConvertFrom-Json
+    $schemaProp = $doc.PSObject.Properties['schemaVersion']
+    if ($null -eq $schemaProp -or [string]$schemaProp.Value -ne '1') {
+        throw "Test failed: component.json in $Dir has unsupported schemaVersion (expected 1)."
+    }
+    $kindProp = $doc.PSObject.Properties['kind']
+    $kind = if ($null -ne $kindProp) { [string]$kindProp.Value } else { '' }
+    if ([string]::IsNullOrWhiteSpace($kind)) {
+        throw "Test failed: component.json in $Dir has no kind, expected $($kindLabels[$ExpectedKind])."
+    }
+    if ($kind -ne $ExpectedKind) {
+        $actualLabel = if ($kindLabels.ContainsKey($kind)) { $kindLabels[$kind] } else { "unknown kind '$kind'" }
+        throw "Test failed: component.json in $Dir describes $actualLabel, expected $($kindLabels[$ExpectedKind])."
+    }
+    return $doc
+}
+
 # 1. If no existing SdkPath was explicitly passed, extract and configure the ZIP archive first
 if ([string]::IsNullOrWhiteSpace($SdkPath)) {
     if ([string]::IsNullOrWhiteSpace($InstallRoot)) {
         $HomeDir     = if ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }
-        $InstallRoot = Join-Path $HomeDir '.nikrun\sdks'
+        $InstallRoot = Join-Path $HomeDir '.nikrun\sdk\compilers'
     }
 
     if ([string]::IsNullOrWhiteSpace($ZipPath)) {
@@ -46,13 +74,13 @@ if ([string]::IsNullOrWhiteSpace($SdkPath)) {
     }
 
     if (-not (Test-Path $ZipPath)) {
-        throw "FPC SDK archive not found: $ZipPath"
+        throw "Compiler archive not found: $ZipPath"
     }
 
     $SdkName = [System.IO.Path]::GetFileNameWithoutExtension($ZipPath)
     $SdkPath = Join-Path $InstallRoot $SdkName
 
-    Write-Host "`n==> Installing FPC SDK '$SdkName' for testing..." -ForegroundColor Cyan
+    Write-Host "`n==> Installing Compiler '$SdkName' for testing..." -ForegroundColor Cyan
     Write-Host "    Source Archive : $ZipPath" -ForegroundColor Gray
     Write-Host "    Destination    : $SdkPath" -ForegroundColor Gray
 
@@ -75,11 +103,7 @@ if ([string]::IsNullOrWhiteSpace($SdkPath)) {
         Expand-Archive -Path $ZipPath -DestinationPath $SdkPath -Force
     }
 
-    $ManifestFile = Join-Path $SdkPath 'sdk-manifest.json'
-    if (-not (Test-Path $ManifestFile)) {
-        throw "Invalid FPC SDK archive: sdk-manifest.json missing in $SdkPath"
-    }
-    $Manifest = Get-Content $ManifestFile -Raw | ConvertFrom-Json
+    $Manifest = Read-ComponentJson -Dir $SdkPath -ExpectedKind 'compiler'
 
     $BinDir   = Join-Path $SdkPath $Manifest.paths.bin
     $UnitsDir = Join-Path $SdkPath $Manifest.paths.units
@@ -143,8 +167,8 @@ if ([string]::IsNullOrWhiteSpace($SdkPath)) {
     # Generate a clean, deterministic fpc.cfg tailored to this installation directory
     $CfgContent = @"
 # ==============================================================================
-# Nikrun Portable FreePascal SDK Configuration (Auto-generated)
-# SDK: $($Manifest.id) (FPC $($Manifest.fpc.version), $($Manifest.host.triplet))
+# Nikrun Portable Free Pascal Compiler Configuration (Auto-generated)
+# Compiler: $($Manifest.id) (FPC $($Manifest.fpc.version), $($Manifest.host.triplet))
 # ==============================================================================
 
 # Default to Object Pascal mode with AnsiStrings unless overridden in source
@@ -194,14 +218,11 @@ if ([string]::IsNullOrWhiteSpace($SdkPath)) {
     Write-Host " [OK] Generated clean fpc.cfg at: $FpcCfg" -ForegroundColor Green
 }
 
-# 2. Verify SDK structure and run smoke test
-Write-Host "`n==> Testing Nikrun FreePascal SDK at: $SdkPath" -ForegroundColor Cyan
+# 2. Verify Compiler structure and run smoke test
+Write-Host "`n==> Testing Nikrun Compiler at: $SdkPath" -ForegroundColor Cyan
 
-$ManifestPath = Join-Path $SdkPath 'sdk-manifest.json'
-if (-not (Test-Path $ManifestPath)) {
-    throw "Test failed: sdk-manifest.json missing in $SdkPath"
-}
-$Manifest = Get-Content $ManifestPath -Raw | ConvertFrom-Json
+$ManifestPath = Join-Path $SdkPath 'component.json'
+$Manifest = Read-ComponentJson -Dir $SdkPath -ExpectedKind 'compiler'
 if ([string]::IsNullOrWhiteSpace($Manifest.git.commit)) {
     throw "Test failed: git.commit missing in $ManifestPath"
 }
@@ -338,7 +359,7 @@ end.
 $ExeExt   = if ($Manifest.host.os -eq 'win64') { '.exe' } else { '' }
 $SmokeExe = Join-Path $TestBinDir "smoketest$ExeExt"
 
-Write-Host "`n==> Compiling smoke test (DEBUG) with isolated FPC SDK..." -ForegroundColor Cyan
+Write-Host "`n==> Compiling smoke test (DEBUG) with isolated Compiler..." -ForegroundColor Cyan
 $SavedPath = $env:PATH
 try {
     if ($Manifest.host.os -eq 'linux') {
@@ -368,7 +389,7 @@ if ($Parsed.status -ne 'ok' -or $Parsed.answer -ne 42) {
     throw "Unexpected smoke test output: $Output"
 }
 
-Write-Host "`n==> Compiling smoke test (RELEASE) with isolated FPC SDK..." -ForegroundColor Cyan
+Write-Host "`n==> Compiling smoke test (RELEASE) with isolated Compiler..." -ForegroundColor Cyan
 $ReleaseCacheDir = Join-Path $TestWorkDir '.cache-release'
 $ReleaseBinDir   = Join-Path $TestWorkDir 'bin-release'
 New-Item -ItemType Directory -Force -Path $ReleaseCacheDir, $ReleaseBinDir | Out-Null
@@ -447,30 +468,26 @@ end.
     }
 }
 
-Write-Host " [OK] FPC SDK Smoke Test PASSED (FPC $($Parsed.compilerVersion) on $($Parsed.targetCpu)-$($Parsed.targetOs))!" -ForegroundColor Green
+Write-Host " [OK] Compiler Smoke Test PASSED (FPC $($Parsed.compilerVersion) on $($Parsed.targetCpu)-$($Parsed.targetOs))!" -ForegroundColor Green
 
-if (-not [string]::IsNullOrWhiteSpace($TargetPackZipPath)) {
-    if (-not (Test-Path -LiteralPath $TargetPackZipPath -PathType Leaf)) {
-        throw "Target pack archive not found: $TargetPackZipPath"
+if (-not [string]::IsNullOrWhiteSpace($TargetUnitsZipPath)) {
+    if (-not (Test-Path -LiteralPath $TargetUnitsZipPath -PathType Leaf)) {
+        throw "Target Units archive not found: $TargetUnitsZipPath"
     }
-    Write-Host "`n==> Cross-compiling smoke test with Target Units Pack: $TargetPackZipPath" -ForegroundColor Cyan
-    $TargetExtractDir = Join-Path $TestWorkDir 'target-pack'
+    Write-Host "`n==> Cross-compiling smoke test with Target Units: $TargetUnitsZipPath" -ForegroundColor Cyan
+    $TargetExtractDir = Join-Path $TestWorkDir 'target-units'
     New-Item -ItemType Directory -Force -Path $TargetExtractDir | Out-Null
     if (($env:OS -match 'Windows') -and (Get-Command tar.exe -ErrorAction SilentlyContinue)) {
-        & tar.exe -xf $TargetPackZipPath -C $TargetExtractDir
-        if ($LASTEXITCODE -ne 0) { throw "Failed to extract $TargetPackZipPath via tar.exe" }
+        & tar.exe -xf $TargetUnitsZipPath -C $TargetExtractDir
+        if ($LASTEXITCODE -ne 0) { throw "Failed to extract $TargetUnitsZipPath via tar.exe" }
     } elseif (Get-Command unzip -ErrorAction SilentlyContinue) {
-        & unzip -q $TargetPackZipPath -d $TargetExtractDir
-        if ($LASTEXITCODE -ne 0) { throw "Failed to extract $TargetPackZipPath via unzip" }
+        & unzip -q $TargetUnitsZipPath -d $TargetExtractDir
+        if ($LASTEXITCODE -ne 0) { throw "Failed to extract $TargetUnitsZipPath via unzip" }
     } else {
-        Expand-Archive -Path $TargetPackZipPath -DestinationPath $TargetExtractDir -Force
+        Expand-Archive -Path $TargetUnitsZipPath -DestinationPath $TargetExtractDir -Force
     }
 
-    $TargetManifestPath = Join-Path $TargetExtractDir 'target-manifest.json'
-    if (-not (Test-Path $TargetManifestPath)) {
-        throw "target-manifest.json missing in $TargetPackZipPath"
-    }
-    $TargetManifest = Get-Content $TargetManifestPath -Raw | ConvertFrom-Json
+    $TargetManifest = Read-ComponentJson -Dir $TargetExtractDir -ExpectedKind 'targetunits'
     $TgtOs          = [string]$TargetManifest.target.os
     $TgtCpu         = [string]$TargetManifest.target.cpu
     $TgtTriplet     = [string]$TargetManifest.target.triplet
@@ -481,7 +498,7 @@ if (-not [string]::IsNullOrWhiteSpace($TargetPackZipPath)) {
     } else {
         $ccRelProp = $Manifest.paths.crossCompilers.PSObject.Properties[$TgtCpu]
         if ($null -eq $ccRelProp) {
-            throw "Host SDK $($Manifest.id) does not bundle a cross-compiler for '$TgtCpu'."
+            throw "Compiler $($Manifest.id) does not bundle a cross-compiler for '$TgtCpu'."
         }
         $CrossPpcBin = Join-Path $SdkPath ([string]$ccRelProp.Value)
     }
@@ -503,7 +520,7 @@ if (-not [string]::IsNullOrWhiteSpace($TargetPackZipPath)) {
     if ($TgtOs -eq 'win64' -and $TgtCpu -eq 'x86_64') {
         $CrossCfgLines += '-Xi'
     } else {
-        throw "Stage 1 SDK test.ps1 cross-smoke currently supports x86_64-win64 target pack (got '$TgtTriplet')."
+        throw "Stage 1 SDK test.ps1 cross-smoke currently supports x86_64-win64 Target Units (got '$TgtTriplet')."
     }
     $CrossCfgLines | Set-Content -Path $CrossCfgPath -Encoding ASCII
 

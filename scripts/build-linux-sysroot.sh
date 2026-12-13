@@ -309,10 +309,10 @@ if [ -n "$(find "$PACK_STAGE" -type l)" ]; then
 fi
 
 BUILT_AT_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-cat > "$PACK_STAGE/sysroot-manifest.json" <<EOF
+cat > "$PACK_STAGE/component.json" <<EOF
 {
   "schemaVersion": 1,
-  "kind": "target-sysroot",
+  "kind": "sysroot",
   "id": "$PACK_ID",
   "baseline": "$BASELINE",
   "distro": "$DISTRO",
@@ -331,8 +331,8 @@ EOF
 
 # Collect upstream copyright notices where present inside extracted packages
 {
-    echo "Nikrun Linux Target Sysroot Pack ($PACK_ID)"
-    echo "========================================================="
+    echo "Nikrun Linux Sysroot ($PACK_ID)"
+    echo "=============================================="
     echo ""
     echo "Target Triplet : $TARGET_TRIPLET"
     echo "Baseline       : $BASELINE ($DISTRO)"
@@ -371,4 +371,4 @@ with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED, compressle
                 zf.writestr(zinfo, f.read())
 PYEOF
 
-echo " [OK] Created Target Sysroot Pack: $ZIP_PATH"
+echo " [OK] Created Sysroot: $ZIP_PATH"

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Resolves upstream FreePascal Git branch commits and generates the CI build matrix.
+    Resolves upstream Free Pascal Git branch commits and generates the CI build matrix.
 
 .DESCRIPTION
     Reads tracked branches and runner mappings from versions.json, queries upstream
@@ -171,9 +171,9 @@ if ($onlyIfUpdated) {
         if (-not [string]::IsNullOrWhiteSpace($indexToRead) -and (Test-Path $indexToRead)) {
             try {
                 $existingIdx     = Get-Content -Path $indexToRead -Raw | ConvertFrom-Json
-                $existingSdks    = @(Get-PropValue $existingIdx 'sdks' @())
-                $existingTargets = @(Get-PropValue $existingIdx 'targets' @())
-                Write-Host "Loaded $($existingSdks.Count) published SDK entry/entries and $($existingTargets.Count) Target Pack(s) for update comparison." -ForegroundColor Cyan
+                $existingSdks    = @(Get-PropValue $existingIdx 'compilers' @())
+                $existingTargets = @(Get-PropValue $existingIdx 'targetUnits' @())
+                Write-Host "Loaded $($existingSdks.Count) published Compiler entry/entries and $($existingTargets.Count) Target Units entry/entries for update comparison." -ForegroundColor Cyan
             } catch {
                 Write-Warning "Could not parse existing index.json; treating all branches as needing build."
             }
@@ -198,7 +198,7 @@ $filterTokens    = @(
 $matchedCandidatesCount = 0
 $targetsToBuild         = @()
 $summaryLines           = @(
-    '### FreePascal SDK Branch Update Check'
+    '### Free Pascal SDK Branch Update Check'
     ''
     '| Branch / Ref | Upstream Commit | Status | Targets Queued |'
     '| :--- | :--- | :--- | :--- |'

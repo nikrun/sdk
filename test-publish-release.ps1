@@ -3,7 +3,7 @@
     Tests the index.json merge of publish-release.ps1 without GitHub access.
 
 .DESCRIPTION
-    Builds small fake nikrun-fpc-sdk-*.zip archives (only sdk-manifest.json inside), runs
+    Builds small fake SDK component archives (only component.json inside), runs
     publish-release.ps1 -DryRun several times in a row with the previous index.json as input, and checks:
     older builds of the same FPC version and triplet stay in the index, -KeepBuilds prunes the oldest
     builds and their assets, a rebuild of the same commit replaces its entry, dates are ISO 8601 UTC
@@ -63,6 +63,7 @@ function New-FakeSdkZip {
     $crossBin = if ($os -eq 'win64') { "bin/$Triplet/ppcross" + $(if ($crossCpu -eq 'x86_64') { 'x64.exe' } else { 'a64.exe' }) } else { "bin/$Triplet/ppcross" + $(if ($crossCpu -eq 'x86_64') { 'x64' } else { 'a64' }) }
     $manifest = [ordered]@{
         schemaVersion = 1
+        kind          = 'compiler'
         id            = $sdkId
         fpc           = [ordered]@{
             version = $FpcVersion
@@ -90,7 +91,7 @@ function New-FakeSdkZip {
     if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
     $archive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
     try {
-        $entry  = $archive.CreateEntry('sdk-manifest.json')
+        $entry  = $archive.CreateEntry('component.json')
         $writer = [System.IO.StreamWriter]::new($entry.Open(), [System.Text.UTF8Encoding]::new($false))
         try {
             # Unique content per build, so every archive has its own SHA-256
@@ -119,6 +120,7 @@ function New-FakeTargetZip {
     $cpu, $os = $Triplet -split '-', 2
     $manifest = [ordered]@{
         schemaVersion = 1
+        kind          = 'targetunits'
         id            = $targetId
         fpc           = [ordered]@{
             version = $FpcVersion
@@ -144,7 +146,7 @@ function New-FakeTargetZip {
     if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
     $archive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
     try {
-        $entry  = $archive.CreateEntry('target-manifest.json')
+        $entry  = $archive.CreateEntry('component.json')
         $writer = [System.IO.StreamWriter]::new($entry.Open(), [System.Text.UTF8Encoding]::new($false))
         try {
             $writer.Write(($manifest | ConvertTo-Json -Depth 4))
@@ -169,7 +171,7 @@ function New-FakeCrossToolsZip {
     $cpu, $os = $HostTriplet -split '-', 2
     $manifest = [ordered]@{
         schemaVersion = 1
-        kind          = 'cross-tools'
+        kind          = 'crosstools'
         id            = $toolsId
         version       = $Version
         host          = [ordered]@{
@@ -192,7 +194,7 @@ function New-FakeCrossToolsZip {
     if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
     $archive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
     try {
-        $entry  = $archive.CreateEntry('tools-manifest.json')
+        $entry  = $archive.CreateEntry('component.json')
         $writer = [System.IO.StreamWriter]::new($entry.Open(), [System.Text.UTF8Encoding]::new($false))
         try { $writer.Write(($manifest | ConvertTo-Json -Depth 5)) } finally { $writer.Dispose() }
     } finally {
@@ -214,7 +216,7 @@ function New-FakeSysrootZip {
     $dyn = if ($cpu -eq 'aarch64') { '/lib/ld-linux-aarch64.so.1' } else { '/lib64/ld-linux-x86-64.so.2' }
     $manifest = [ordered]@{
         schemaVersion = 1
-        kind          = 'target-sysroot'
+        kind          = 'sysroot'
         id            = $sysId
         baseline      = $Baseline
         distro        = 'debian-11'
@@ -233,7 +235,7 @@ function New-FakeSysrootZip {
     if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
     $archive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
     try {
-        $entry  = $archive.CreateEntry('sysroot-manifest.json')
+        $entry  = $archive.CreateEntry('component.json')
         $writer = [System.IO.StreamWriter]::new($entry.Open(), [System.Text.UTF8Encoding]::new($false))
         try { $writer.Write(($manifest | ConvertTo-Json -Depth 5)) } finally { $writer.Dispose() }
     } finally {
@@ -271,8 +273,8 @@ function Invoke-Publish {
         Path          = $indexPath
         Raw           = $raw
         SchemaVersion = $parsed.schemaVersion
-        Sdks          = @($parsed.sdks)
-        Targets       = @($parsed.targets)
+        Compilers     = @($parsed.compilers)
+        TargetUnits   = @($parsed.targetUnits)
         CrossTools    = @($parsed.crossTools)
         Sysroots      = @($parsed.sysroots)
         Notes         = [System.IO.File]::ReadAllText($notesPath)
@@ -282,12 +284,12 @@ function Invoke-Publish {
 
 function Get-Entry {
     param([object]$Run, [string]$SdkId)
-    return @($Run.Sdks | Where-Object { $_.id -eq $SdkId })
+    return @($Run.Compilers | Where-Object { $_.id -eq $SdkId })
 }
 
 function Get-TargetEntry {
     param([object]$Run, [string]$TargetId)
-    return @($Run.Targets | Where-Object { $_.id -eq $TargetId })
+    return @($Run.TargetUnits | Where-Object { $_.id -eq $TargetId })
 }
 
 # Raw text of a string field of one entry (pwsh 7 would turn dates into [DateTime] when parsing)
@@ -319,7 +321,7 @@ $fakeStepSummary = Join-Path $script:WorkDir 'step-summary.md'
 $env:GITHUB_STEP_SUMMARY = $fakeStepSummary
 
 try {
-    Write-Host '==> Run 1: first build of 3.3.1 x86_64-linux and aarch64-darwin (SDKs + Target Packs)' -ForegroundColor Cyan
+    Write-Host '==> Run 1: first build of 3.3.1 x86_64-linux and aarch64-darwin (Compilers + Target Units)' -ForegroundColor Cyan
     $in1   = New-InputDir 'in1'
     $a1    = New-FakeSdkZip -Dir $in1 -FpcVersion '3.3.1' -Commit (New-Commit 'a') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-01T00:10:00Z'
     $t1    = New-FakeTargetZip -Dir $in1 -FpcVersion '3.3.1' -Commit (New-Commit 'a') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-01T00:10:00Z'
@@ -327,11 +329,11 @@ try {
     $tmac1 = New-FakeTargetZip -Dir $in1 -FpcVersion '3.3.1' -Commit (New-Commit 'f') -Triplet 'aarch64-darwin' -BuiltAtUtc '2026-12-01T00:20:00Z'
     $run1  = Invoke-Publish -Name 'run1' -InputDir $in1
     Assert-Equal 1 $run1.SchemaVersion 'run 1 writes schemaVersion 1'
-    Assert-Equal 2 $run1.Sdks.Count 'run 1 indexes both SDK archives'
-    Assert-Equal 2 $run1.Targets.Count 'run 1 indexes both Target Pack archives'
-    Assert-Equal 'x86_64-linux' (Get-Entry $run1 $a1.SdkId)[0].host.triplet 'run 1 records host.triplet on SDK entry'
-    Assert-Equal 'aarch64' (Get-Entry $run1 $a1.SdkId)[0].crossCpus[0] 'run 1 records crossCpus on SDK entry'
-    Assert-Equal "$($UrlPrefix)$($t1.FileName)" (Get-TargetEntry $run1 $t1.TargetId)[0].downloadUrl 'run 1 download URL names target pack archive'
+    Assert-Equal 2 $run1.Compilers.Count 'run 1 indexes both Compiler archives'
+    Assert-Equal 2 $run1.TargetUnits.Count 'run 1 indexes both Target Units archives'
+    Assert-Equal 'x86_64-linux' (Get-Entry $run1 $a1.SdkId)[0].host.triplet 'run 1 records host.triplet on Compiler entry'
+    Assert-Equal 'aarch64' (Get-Entry $run1 $a1.SdkId)[0].crossCpus[0] 'run 1 records crossCpus on Compiler entry'
+    Assert-Equal "$($UrlPrefix)$($t1.FileName)" (Get-TargetEntry $run1 $t1.TargetId)[0].downloadUrl 'run 1 download URL names Target Units archive'
     Assert-Equal "$($UrlPrefix)$($a1.FileName)" (Get-RawField $run1 $a1.SdkId 'downloadUrl') 'run 1 download URL names the archive of the commit'
     Assert-Equal $a1.Sha256 (Get-RawField $run1 $a1.SdkId 'sha256') 'run 1 computes sha256 of the first archive'
     Assert-Equal $mac1.Sha256 (Get-RawField $run1 $mac1.SdkId 'sha256') 'run 1 computes sha256 of the second archive'
@@ -344,8 +346,8 @@ try {
     $a2   = New-FakeSdkZip -Dir $in2 -FpcVersion '3.3.1' -Commit (New-Commit 'b') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-02T00:10:00Z'
     $t2   = New-FakeTargetZip -Dir $in2 -FpcVersion '3.3.1' -Commit (New-Commit 'b') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-02T00:10:00Z'
     $run2 = Invoke-Publish -Name 'run2' -InputDir $in2 -ExistingIndex $run1.Path
-    Assert-Equal 3 $run2.Sdks.Count 'run 2 keeps the earlier SDK builds next to the new one'
-    Assert-Equal 3 $run2.Targets.Count 'run 2 keeps the earlier Target Pack builds next to the new one'
+    Assert-Equal 3 $run2.Compilers.Count 'run 2 keeps the earlier Compiler builds next to the new one'
+    Assert-Equal 3 $run2.TargetUnits.Count 'run 2 keeps the earlier Target Units builds next to the new one'
     Assert-Equal 1 @(Get-Entry $run2 $a1.SdkId).Count 'run 2 keeps the pinned older build'
     Assert-Equal 1 @(Get-Entry $run2 $a2.SdkId).Count 'run 2 adds the new build'
     foreach ($field in 'id', 'commit', 'sha256', 'builtAtUtc', 'downloadUrl') {
@@ -358,7 +360,7 @@ try {
     Assert-True ($run2.Notes.Contains($a2.Short)) 'run 2 notes show the newest commit'
     Assert-True (-not $run2.Notes.Contains($a1.Short)) 'run 2 notes leave the older build out of the table'
     # nik picks the highest builtAtUtc as plain text; it must be the new build
-    $linux = @($run2.Sdks | Where-Object { $_.host.triplet -eq 'x86_64-linux' } | ForEach-Object { Get-RawField $run2 $_.id 'builtAtUtc' } | Sort-Object -Descending)
+    $linux = @($run2.Compilers | Where-Object { $_.host.triplet -eq 'x86_64-linux' } | ForEach-Object { Get-RawField $run2 $_.id 'builtAtUtc' } | Sort-Object -Descending)
     Assert-Equal '2026-12-02T00:10:00Z' $linux[0] 'run 2 newest builtAtUtc by text order is the new build'
 
     Write-Host '==> Run 3: -KeepBuilds 2 prunes the oldest build and its assets' -ForegroundColor Cyan
@@ -366,20 +368,20 @@ try {
     $a3   = New-FakeSdkZip -Dir $in3 -FpcVersion '3.3.1' -Commit (New-Commit 'c') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-03T00:10:00Z'
     $t3   = New-FakeTargetZip -Dir $in3 -FpcVersion '3.3.1' -Commit (New-Commit 'c') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-03T00:10:00Z'
     $run3 = Invoke-Publish -Name 'run3' -InputDir $in3 -ExistingIndex $run2.Path -KeepBuilds 2
-    Assert-Equal 0 @(Get-Entry $run3 $a1.SdkId).Count 'run 3 prunes the oldest SDK build'
-    Assert-Equal 0 @(Get-TargetEntry $run3 $t1.TargetId).Count 'run 3 prunes the oldest Target Pack build'
+    Assert-Equal 0 @(Get-Entry $run3 $a1.SdkId).Count 'run 3 prunes the oldest Compiler build'
+    Assert-Equal 0 @(Get-TargetEntry $run3 $t1.TargetId).Count 'run 3 prunes the oldest Target Units build'
     Assert-Equal 1 @(Get-Entry $run3 $a2.SdkId).Count 'run 3 keeps the second newest build'
     Assert-Equal 1 @(Get-Entry $run3 $a3.SdkId).Count 'run 3 adds the new build'
     Assert-Equal 1 @(Get-Entry $run3 $mac1.SdkId).Count 'run 3 leaves other triplets alone'
-    Assert-Equal 1 @(Get-TargetEntry $run3 $tmac1.TargetId).Count 'run 3 leaves other target pack triplets alone'
-    Assert-True ($run3.Output -match 'Would remove 2 ') 'run 3 removes both pruned archives (SDK + Target Pack)'
+    Assert-Equal 1 @(Get-TargetEntry $run3 $tmac1.TargetId).Count 'run 3 leaves other Target Units triplets alone'
+    Assert-True ($run3.Output -match 'Would remove 2 ') 'run 3 removes both pruned archives (Compiler + Target Units)'
     Assert-True ($run3.Output.Contains($a1.FileName) -and $run3.Output.Contains($t1.FileName) -and (-not $run3.Output.Contains('.sha256'))) 'run 3 removes only the archives of the pruned build'
 
     Write-Host '==> Run 4: rebuild of the same commit replaces its entry' -ForegroundColor Cyan
     $in4  = New-InputDir 'in4'
     $a2b  = New-FakeSdkZip -Dir $in4 -FpcVersion '3.3.1' -Commit (New-Commit 'b') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-02T09:00:00Z'
     $run4 = Invoke-Publish -Name 'run4' -InputDir $in4 -ExistingIndex $run2.Path
-    Assert-Equal 3 $run4.Sdks.Count 'run 4 does not duplicate the rebuilt commit'
+    Assert-Equal 3 $run4.Compilers.Count 'run 4 does not duplicate the rebuilt commit'
     Assert-Equal '2026-12-02T09:00:00Z' (Get-RawField $run4 $a2.SdkId 'builtAtUtc') 'run 4 takes the rebuilt entry'
     Assert-Equal $a2b.Sha256 (Get-RawField $run4 $a2.SdkId 'sha256') 'run 4 takes the sha256 of the rebuild'
     Assert-Equal 1 @(Get-Entry $run4 $a1.SdkId).Count 'run 4 keeps the older commit'
@@ -392,7 +394,7 @@ try {
   "schemaVersion": 1,
   "releaseTag": "latest",
   "updatedAtUtc": "2026-12-03T00:42:29Z",
-  "sdks": [
+  "compilers": [
     {
       "id": "nikrun-fpc-sdk-3.3.1-dddddddd-x86_64-linux",
       "fpc": {
@@ -427,13 +429,13 @@ try {
     $legacyId = 'nikrun-fpc-sdk-3.3.1-dddddddd-x86_64-linux'
     Assert-Equal '2026-11-13T08:30:24Z' (Get-RawField $run5 $legacyId 'builtAtUtc') 'run 5 rewrites an MM/dd/yyyy builtAtUtc as ISO 8601 UTC'
     Assert-Equal '2021-05-15T15:38:31Z' (Get-RawField $run5 $legacyId 'commitDate') 'run 5 rewrites an MM/dd/yyyy git.commitDate as ISO 8601 UTC'
-    $years = @($run5.Sdks | ForEach-Object { Get-RawField $run5 $_.id 'builtAtUtc' } | Sort-Object -Descending)
+    $years = @($run5.Compilers | ForEach-Object { Get-RawField $run5 $_.id 'builtAtUtc' } | Sort-Object -Descending)
     Assert-Equal '2027-01-02T00:10:00Z' $years[0] 'run 5 text order of builtAtUtc holds across the turn of the year'
     Assert-True ($run5.Notes.Contains($e1.Short) -and -not $run5.Notes.Contains('dddddddd')) 'run 5 notes show the newest build'
 
     Write-Host '==> Notes from an older index.json with two builds around the turn of the year' -ForegroundColor Cyan
-    $twoBuilds = $legacyJson.Replace('"sdks": [', @'
-"sdks": [
+    $twoBuilds = $legacyJson.Replace('"compilers": [', @'
+"compilers": [
     {
       "id": "nikrun-fpc-sdk-3.3.1-99999999-x86_64-linux",
       "fpc": {
@@ -458,23 +460,138 @@ try {
 
     Assert-True (-not (Test-Path $fakeStepSummary)) 'dry run does not write to GITHUB_STEP_SUMMARY'
 
-    Write-Host '==> Run 6: cross-tools and sysroot packs index cleanly and persist across SDK publishes' -ForegroundColor Cyan
+    Write-Host '==> Run 6: Cross-Tools and Sysroot components index cleanly and persist across Compiler publishes' -ForegroundColor Cyan
     $in6Tools = New-InputDir 'in6-tools'
     $ct1 = New-FakeCrossToolsZip -Dir $in6Tools -Version '2.45.1' -HostTriplet 'x86_64-win64' -BuiltAtUtc '2026-12-10T10:00:00Z'
     $sr1 = New-FakeSysrootZip -Dir $in6Tools -Baseline 'glibc2.31' -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-10T10:05:00Z'
     $run6 = Invoke-Publish -Name 'run6' -InputDir $in6Tools -ExistingIndex $run1.Path
-    Assert-Equal 1 $run6.CrossTools.Count 'run 6 indexes Cross-Tools pack'
-    Assert-Equal 1 $run6.Sysroots.Count 'run 6 indexes Target Sysroot pack'
+    Assert-Equal 1 $run6.CrossTools.Count 'run 6 indexes Cross-Tools'
+    Assert-Equal 1 $run6.Sysroots.Count 'run 6 indexes Sysroot'
     Assert-Equal $ct1.ToolsId $run6.CrossTools[0].id 'run 6 records Cross-Tools ID'
     Assert-Equal $sr1.SysrootId $run6.Sysroots[0].id 'run 6 records Sysroot ID'
     Assert-Equal '/lib64/ld-linux-x86-64.so.2' $run6.Sysroots[0].dynamicLinker 'run 6 records dynamicLinker'
-    Assert-True (($run6.Notes -match '\*\*1\*\* Cross-Tools') -and ($run6.Notes -match '\*\*1\*\* Target Sysroot')) 'run 6 notes mention cross-tools and sysroots'
+    Assert-True (($run6.Notes -match '\*\*1\*\* Cross-Tools') -and ($run6.Notes -match '\*\*1\*\* Sysroot')) 'run 6 notes mention cross-tools and sysroots'
 
     $in6SdkOnly = New-InputDir 'in6-sdk'
     $sdk6 = New-FakeSdkZip -Dir $in6SdkOnly -FpcVersion '3.3.1' -Commit (New-Commit '9') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-11T00:00:00Z'
     $run6Persist = Invoke-Publish -Name 'run6b' -InputDir $in6SdkOnly -ExistingIndex $run6.Path
-    Assert-Equal 1 $run6Persist.CrossTools.Count 'subsequent SDK publish preserves Cross-Tools entries'
-    Assert-Equal 1 $run6Persist.Sysroots.Count 'subsequent SDK publish preserves Sysroot entries'
+    Assert-Equal 1 $run6Persist.CrossTools.Count 'subsequent Compiler publish preserves Cross-Tools entries'
+    Assert-Equal 1 $run6Persist.Sysroots.Count 'subsequent Compiler publish preserves Sysroot entries'
+
+    Write-Host '==> Run 7: index keys follow the SDK components contract' -ForegroundColor Cyan
+    $run7Doc = $run6Persist.Raw | ConvertFrom-Json
+    $run7Keys = @($run7Doc.PSObject.Properties.Name)
+    foreach ($key in 'compilers', 'targetUnits', 'crossTools', 'sysroots') {
+        Assert-True ($run7Keys -contains $key) "index.json has top-level key '$key'"
+    }
+    foreach ($key in 'sdks', 'targets') {
+        Assert-True ($run7Keys -notcontains $key) "index.json has no legacy top-level key '$key'"
+    }
+
+    Write-Host '==> Run 8: an index.json with the old keys is not merged (no fallback)' -ForegroundColor Cyan
+    $oldKeysIndex = Join-Path $script:WorkDir 'old-keys.index.json'
+    [System.IO.File]::WriteAllText($oldKeysIndex, $legacyJson.Replace('"compilers": [', '"sdks": ['))
+    $in8  = New-InputDir 'in8'
+    $g1   = New-FakeSdkZip -Dir $in8 -FpcVersion '3.3.1' -Commit (New-Commit '1') -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-12T00:00:00Z'
+    $run8 = Invoke-Publish -Name 'run8' -InputDir $in8 -ExistingIndex $oldKeysIndex
+    Assert-Equal 1 $run8.Compilers.Count 'run 8 indexes only the new Compiler archive'
+    Assert-Equal 0 @(Get-Entry $run8 $legacyId).Count 'run 8 ignores entries under the old key sdks'
+
+    Write-Host '==> Run 9: component.json in a single top-level directory is read' -ForegroundColor Cyan
+    $in9 = New-InputDir 'in9'
+    $nestedId  = 'nikrun-fpc-target-3.3.1-22222222-x86_64-win64'
+    $nestedZip = Join-Path $in9 "$nestedId.zip"
+    $nestedManifest = [ordered]@{
+        schemaVersion = 1
+        kind          = 'targetunits'
+        id            = $nestedId
+        fpc           = [ordered]@{ version = '3.3.1' }
+        git           = [ordered]@{ ref = 'main'; commit = (New-Commit '2'); commitShort = '22222222' }
+        target        = [ordered]@{ os = 'win64'; cpu = 'x86_64'; triplet = 'x86_64-win64' }
+        builtAtUtc    = '2026-12-12T01:00:00Z'
+    }
+    $archive = [System.IO.Compression.ZipFile]::Open($nestedZip, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $entry  = $archive.CreateEntry("$nestedId/component.json")
+        $writer = [System.IO.StreamWriter]::new($entry.Open(), [System.Text.UTF8Encoding]::new($false))
+        try { $writer.Write(($nestedManifest | ConvertTo-Json -Depth 4)) } finally { $writer.Dispose() }
+        $null = $archive.CreateEntry("$nestedId/units/x86_64-win64/system.ppu")
+    } finally {
+        $archive.Dispose()
+    }
+    $run9 = Invoke-Publish -Name 'run9' -InputDir $in9
+    Assert-Equal 1 @(Get-TargetEntry $run9 $nestedId).Count 'run 9 indexes Target Units with component.json in a top-level directory'
+
+    Write-Host '==> Run 10: archives with a wrong or missing kind, or an old manifest name, are rejected' -ForegroundColor Cyan
+    function Test-PublishRejects {
+        param([string]$Name, [string]$FileName, [string]$EntryName, [object]$Manifest, [string]$ExpectedMessage)
+        $dir = New-InputDir $Name
+        $zipPath = Join-Path $dir $FileName
+        $archive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            $entry  = $archive.CreateEntry($EntryName)
+            $writer = [System.IO.StreamWriter]::new($entry.Open(), [System.Text.UTF8Encoding]::new($false))
+            try { $writer.Write(($Manifest | ConvertTo-Json -Depth 4)) } finally { $writer.Dispose() }
+        } finally {
+            $archive.Dispose()
+        }
+        $message = ''
+        try {
+            Invoke-Publish -Name $Name -InputDir $dir | Out-Null
+        } catch {
+            $message = $_.Exception.Message
+        }
+        Assert-True ($message -like "*$ExpectedMessage*") "$Name is rejected with '$ExpectedMessage' (got '$message')"
+    }
+    $wrongKind = [ordered]@{ schemaVersion = 1; kind = 'crosstools'; id = 'nikrun-fpc-target-3.3.1-33333333-x86_64-linux' }
+    Test-PublishRejects -Name 'reject-wrong-kind' -FileName 'nikrun-fpc-target-3.3.1-33333333-x86_64-linux.zip' -EntryName 'component.json' `
+        -Manifest $wrongKind -ExpectedMessage 'describes Cross-Tools, expected Target Units'
+    $noKind = [ordered]@{ schemaVersion = 1; id = 'nikrun-sysroot-glibc2.31-x86_64-linux' }
+    Test-PublishRejects -Name 'reject-no-kind' -FileName 'nikrun-sysroot-glibc2.31-x86_64-linux.zip' -EntryName 'component.json' `
+        -Manifest $noKind -ExpectedMessage 'has no kind'
+    $oldKind = [ordered]@{ schemaVersion = 1; kind = 'cross-tools'; id = 'nikrun-cross-tools-linux-2.45.1-x86_64-win64' }
+    Test-PublishRejects -Name 'reject-old-kind' -FileName 'nikrun-cross-tools-linux-2.45.1-x86_64-win64.zip' -EntryName 'component.json' `
+        -Manifest $oldKind -ExpectedMessage "unknown kind 'cross-tools'"
+    $oldName = [ordered]@{ schemaVersion = 1; id = 'nikrun-fpc-sdk-3.3.1-44444444-x86_64-linux' }
+    Test-PublishRejects -Name 'reject-old-name' -FileName 'nikrun-fpc-sdk-3.3.1-44444444-x86_64-linux.zip' -EntryName 'sdk-manifest.json' `
+        -Manifest $oldName -ExpectedMessage 'component.json missing'
+
+    Write-Host '==> Run 11: resolve-matrix.ps1 checks compilers and targetUnits (no fallback to old keys)' -ForegroundColor Cyan
+    $resolveScript = Join-Path $PSScriptRoot 'resolve-matrix.ps1'
+    $commit11      = New-Commit '7'
+    $versions11    = Join-Path $script:WorkDir 'versions-run11.json'
+    $versions11Obj = [ordered]@{
+        schemaVersion     = 2
+        defaultRepository = 'https://example.invalid/fpc/source.git'
+        defaultBranch     = $commit11
+        branches          = [ordered]@{
+            $commit11 = [ordered]@{
+                supportedTargets = @('x86_64-linux')
+            }
+        }
+        bootstrapPackages = [ordered]@{
+            linuxBinutils = [ordered]@{
+                version = '2.45.1'
+                sha512  = ('ab' * 64)
+            }
+        }
+        targetRunners     = [ordered]@{
+            'x86_64-linux' = 'ubuntu-24.04'
+        }
+    }
+    [System.IO.File]::WriteAllText($versions11, ($versions11Obj | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
+    $in11   = New-InputDir 'in11'
+    $null   = New-FakeSdkZip -Dir $in11 -FpcVersion '3.3.1' -Commit $commit11 -GitRef $commit11 -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-12T02:00:00Z'
+    $null   = New-FakeTargetZip -Dir $in11 -FpcVersion '3.3.1' -Commit $commit11 -GitRef $commit11 -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-12T02:00:00Z'
+    $run11  = Invoke-Publish -Name 'run11' -InputDir $in11
+    $resUpToDate = & $resolveScript -Branch $commit11 -VersionsPath $versions11 -ExistingIndexPath $run11.Path -PassThru
+    Assert-Equal $false $resUpToDate.HasTargets 'resolve-matrix skips target when both Compiler and Target Units are up-to-date'
+    $oldResolveIndex = Join-Path $script:WorkDir 'resolve-old-keys.index.json'
+    $oldResolveRaw   = $run11.Raw.Replace('"compilers":', '"sdks":').Replace('"targetUnits":', '"targets":')
+    [System.IO.File]::WriteAllText($oldResolveIndex, $oldResolveRaw, [System.Text.UTF8Encoding]::new($false))
+    $resOldKeys = & $resolveScript -Branch $commit11 -VersionsPath $versions11 -ExistingIndexPath $oldResolveIndex -PassThru
+    Assert-Equal $true $resOldKeys.HasTargets 'resolve-matrix queues build when existing index uses old keys'
+    Assert-Equal 1 $resOldKeys.TargetsCount 'resolve-matrix queues the missing target without old-key fallback'
 } finally {
     if ($null -eq $prevStepSummary) {
         Remove-Item Env:GITHUB_STEP_SUMMARY -ErrorAction SilentlyContinue

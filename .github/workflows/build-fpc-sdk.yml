@@ -27,12 +27,12 @@ on:
         default: false
         type: boolean
       publish_release:
-        description: 'Publish built SDK archives & index.json to GitHub Releases'
+        description: 'Publish built SDK component archives & index.json to GitHub Releases'
         required: true
         default: true
         type: boolean
       refresh_notes_only:
-        description: 'Regenerate GitHub Release notes from existing index.json without building SDKs'
+        description: 'Regenerate GitHub Release notes from existing index.json without building'
         required: true
         default: false
         type: boolean
@@ -161,7 +161,7 @@ jobs:
           retention-days: 1
 
   build-fpc-sdk:
-    name: "FPC SDK (${{ matrix.branch }} @ ${{ matrix.short_commit }}, ${{ matrix.target_cpu }}-${{ matrix.target_os }})"
+    name: "Compiler & Target Units (${{ matrix.branch }} @ ${{ matrix.short_commit }}, ${{ matrix.target_cpu }}-${{ matrix.target_os }})"
     needs:
       - prepare-matrix
       - build-linux-binutils
@@ -192,7 +192,7 @@ jobs:
             }
           }
 
-      - name: Build Portable FPC SDK Archive
+      - name: Build Compiler & Target Units Archives
         shell: pwsh
         env:
           MATRIX_BRANCH: ${{ matrix.branch }}
@@ -214,12 +214,12 @@ jobs:
 
           ./build.ps1 @params
 
-      - name: Install & Smoke-Test Built FPC SDK
+      - name: Install & Smoke-Test Built Compiler
         shell: pwsh
         run: |
           ./test.ps1
 
-      - name: Upload FPC SDK ZIP Artifact
+      - name: Upload Compiler & Target Units Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: nikrun-fpc-sdk-${{ matrix.artifact_branch }}-${{ matrix.target_cpu }}-${{ matrix.target_os }}
@@ -230,7 +230,7 @@ jobs:
           retention-days: 1
 
   publish-sdk-release:
-    name: "Publish FPC SDK Release & index.json"
+    name: "Publish Free Pascal SDK Release & index.json"
     needs:
       - prepare-matrix
       - build-fpc-sdk
@@ -249,7 +249,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Download All Built SDK Artifacts
+      - name: Download Built Compiler & Target Units Artifacts
         if: github.event_name != 'workflow_dispatch' || (inputs.refresh_notes_only != true && inputs.refresh_notes_only != 'true')
         uses: actions/download-artifact@v4
         with:

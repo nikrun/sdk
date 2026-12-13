@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-    Renders the compact Markdown release notes matrix table from index.json or SDK entries.
+    Renders the compact Markdown release notes matrix table from index.json or Compiler entries.
 
 .DESCRIPTION
-    Groups published FreePascal SDK entries by (fpc.version, git.ref), orders versions newest-first,
+    Groups published Free Pascal Compiler entries (index.json key 'compilers') by (fpc.version, git.ref), orders versions newest-first,
     shows only the newest build (by builtAtUtc) per target while index.json also keeps older builds,
     formats repository branch and commit links, and generates the Markdown table used on GitHub
     Releases and GITHUB_STEP_SUMMARY.
@@ -19,7 +19,7 @@ param(
 
     [Parameter()]
     [AllowEmptyCollection()]
-    [object[]]$Sdks = @(),
+    [object[]]$Compilers = @(),
 
     [Parameter()]
     [AllowEmptyCollection()]
@@ -131,7 +131,7 @@ function Format-RepoWebLink {
     return "$base/-/$Kind/$Target"
 }
 
-$sdkEntries = @($Sdks)
+$sdkEntries = @($Compilers)
 $crossToolsEntries = @($CrossTools)
 $sysrootEntries = @($Sysroots)
 $effectiveReleaseTag = $ReleaseTag
@@ -142,7 +142,7 @@ if (-not [string]::IsNullOrWhiteSpace($IndexPath)) {
     }
     $indexDoc = Get-Content -Path $IndexPath -Raw | ConvertFrom-Json
     if ($sdkEntries.Count -eq 0) {
-        $sdkEntries = @(Get-PropValue $indexDoc 'sdks' @())
+        $sdkEntries = @(Get-PropValue $indexDoc 'compilers' @())
     }
     if ($crossToolsEntries.Count -eq 0) {
         $crossToolsEntries = @(Get-PropValue $indexDoc 'crossTools' @())
@@ -281,7 +281,7 @@ $headerCells   = @('Version', 'Date', 'Git') + $targetHeaders
 $alignCells    = @(':---', ':---', ':---') + @($targetColumns | ForEach-Object { '---:' })
 
 $notesLines = @(
-    "Prebuilt, zero-config Free Pascal SDK archives including compiler, companion cross-compiler, binutils, precompiled ``.ppu`` units, and clean ``rtl`` & ``packages`` source trees, plus host-independent target unit packs (``nikrun-fpc-target-*.zip``) for cross-compilation. Machine-readable registry with SHA-256 checksums: $indexRef. The table lists the newest Host SDK build per platform; ``index.json`` also keeps target unit packs and earlier builds, so SDKs pinned in ``nik.lock`` stay installable."
+    "Prebuilt, zero-config Free Pascal SDK components: Compiler archives (``nikrun-fpc-sdk-*.zip``) including compiler, companion cross-compiler, binutils, precompiled ``.ppu`` units, and clean ``rtl`` & ``packages`` source trees, plus host-independent Target Units (``nikrun-fpc-target-*.zip``) for cross-compilation. Machine-readable registry with SHA-256 checksums: $indexRef. The table lists the newest Compiler build per platform; ``index.json`` also keeps Target Units and earlier builds, so compilers pinned in ``nik.lock`` stay installable."
     ''
     "| $($headerCells -join ' | ') |"
     "| $($alignCells -join ' | ') |"
@@ -401,7 +401,7 @@ foreach ($grp in $orderedGroups) {
 
 if ($crossToolsEntries.Count -gt 0 -or $sysrootEntries.Count -gt 0) {
     $notesLines += ''
-    $notesLines += "Cross-compile packs indexed: **$($crossToolsEntries.Count)** Cross-Tools pack(s), **$($sysrootEntries.Count)** Target Sysroot pack(s)."
+    $notesLines += "Cross-compilation components indexed: **$($crossToolsEntries.Count)** Cross-Tools, **$($sysrootEntries.Count)** Sysroot(s)."
 }
 
 $markdown = ($notesLines -join "`n") + "`n"

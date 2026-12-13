@@ -1,17 +1,28 @@
 # AI Agent Guidelines (`nikrun/sdk`)
 
-**Nikrun** is a zero-config, user-scope toolchain for **Free Pascal & Object Pascal**. This repository (`nikrun/sdk`) contains the portable Free Pascal SDK build pipeline, `versions.json`, the `sdk-manifest.json` / `index.json` schemas and the nightly GitHub Releases (`latest`). The CLI that consumes them is `nikrun/cli`; all repositories are listed at https://github.com/nikrun.
+**Nikrun** is a zero-config, user-scope toolchain for **Free Pascal & Object Pascal**. This repository (`nikrun/sdk`) contains the portable Free Pascal SDK build pipeline, `versions.json`, the `component.json` and `index.json` schemas, and the nightly GitHub Releases (`latest`). The CLI that consumes them is `nikrun/cli`; all repositories are listed at https://github.com/nikrun.
 
 > *(Local multi-repo workspace)* Consult **`../internal-notes/messaging.md`** when present locally for binding terminology (`Free Pascal` always with a space, **Nikrun** vs. **`nik`**) and the uniform README blueprint.
 
 ---
 
+## SDK Components Contract
+
+- **Umbrella & Component Kinds:** **SDK** refers to everything `nik` installs under `~/.nikrun/sdk/` (`nik sdk`). Each archive and installed directory (`~/.nikrun/sdk/<dir>/<id>/`) represents one **SDK component** with a single `component.json` (`schemaVersion: 1`, `kind`):
+  - `compiler` (**Compiler**, `~/.nikrun/sdk/compilers/<id>/`, `nikrun-fpc-sdk-*.zip`) — host Free Pascal compiler, companion cross-compiler, host binutils, host `.ppu` units, and `source/rtl` & `source/packages`.
+  - `targetunits` (**Target Units**, `~/.nikrun/sdk/targetunits/<id>/`, `nikrun-fpc-target-*.zip`) — host-independent precompiled RTL & package `.ppu` units for cross-compilation.
+  - `crosstools` (**Cross-Tools**, `~/.nikrun/sdk/crosstools/<id>/`, `nikrun-cross-tools-*.zip`) — host-specific GNU Binutils (`as`, `ld`, `ar`, `strip`, `objcopy`) for a target OS.
+  - `sysroot` (**Sysroot**, `~/.nikrun/sdk/sysroots/<id>/`, `nikrun-sysroot-*.zip`) — symlink-free C runtime sysroot for a target (e.g. Debian 11 / `glibc-2.31`).
+- **`index.json` Top-Level Collections:** `compilers`, `targetUnits`, `crossTools`, `sysroots` (alongside `schemaVersion`, `releaseTag`, `updatedAtUtc`).
+
+---
+
 ## Core Engineering Rules
 
-- **Terminology:** Follow the binding rules in `../AGENTS.md` and `../internal-notes/messaging.md` when present locally. In short: **Nikrun** (prose, no backticks) = the ecosystem, `nik` (lowercase, backticks) = the CLI binary; keep technical identifiers (`~/.nikrun`, `NIKRUN_HOME`, `nik.yaml`, `nikrun.vscode`) in exact lowercase.
-- **Clean-Room Supply Chain:** Bootstrap strictly from official Free Pascal releases/sources (`versions.json`); never depend on unverified third-party compiler binaries.
-- **Archive Contract Stability:** Changes to `sdk-manifest.json` or `index.json` fields must remain backward-compatible with `nik` (`nik.sdk.config.pas` in `nikrun/cli`).
-- **Cross-Platform Parity:** Support `win64`, `linux`, and `darwin` (`x86_64` and `aarch64`) cleanly in PowerShell (`pwsh` 7+ on Linux/macOS and Windows PowerShell / `pwsh` on Windows).
+- **Terminology:** Follow the binding rules in `../AGENTS.md` and `../internal-notes/messaging.md` when present locally. In short: **Nikrun** (prose, no backticks) = the ecosystem, **`nik`** (lowercase, backticks) = the CLI binary, **Free Pascal** (always with a space). Use the component labels **Compiler**, **Target Units**, **Cross-Tools**, and **Sysroot** (never `Host SDK`, `Target Units Pack`, `Cross-Tools Pack`, `Target Sysroot Pack`, or `pack`). Keep technical identifiers (`~/.nikrun`, `NIKRUN_HOME`, `nik.yaml`, `nik.lock`, `nikrun.vscode`) in exact lowercase.
+- **Clean-Room Supply Chain:** Bootstrap strictly from official Free Pascal releases/sources, GNU Binutils tarballs (SHA-512 verified), and Debian mirror packages (SHA-256 verified) configured in `versions.json`; never depend on unverified third-party binaries.
+- **Pre-Production Schema Policy:** Nikrun is not yet in production use. Do not add backwards-compatibility fallbacks or dual-format support for retired manifest filenames, `kind` strings, or `index.json` keys; update `nikrun/sdk` and `nikrun/cli` (`src/nik.sdk/`) cleanly in lockstep.
+- **Cross-Platform Parity:** Support `win64`, `linux`, and `darwin` (`x86_64` and `aarch64`) cleanly in PowerShell (`pwsh` 7+ on Linux/macOS and Windows PowerShell 5.1 / `pwsh` on Windows) and POSIX/Bash scripts (`scripts/*.sh`).
 
 ---
 
@@ -26,16 +37,16 @@ Run commands from the repository root (`pwsh` / Windows PowerShell):
 # Preview CI branch/target build matrix
 .\resolve-matrix.ps1 -Branch main,fixes_3_2 -TargetFilter x86_64-win64 -ForceRebuild
 
-# Smoke-test an existing SDK archive in ./dist or an installed SDK directory
+# Smoke-test an existing Compiler archive in ./dist or an installed Compiler directory
 .\test.ps1
 
 # Dry-run index.json and release-notes.md generation locally
 .\publish-release.ps1 -InputDir .\dist -Repository nikrun/sdk -DryRun
 
-# Test the index.json merge without GitHub access (runs in CI before the build matrix)
+# Test the index.json merge & component.json validation without GitHub access (runs in CI)
 .\test-publish-release.ps1
 ```
 
-- **Index history:** `index.json` keeps the newest `-KeepBuilds` (default 10) builds per `fpc.version` and `target.triplet`, because `nik.lock` pins a build by commit (`git.commit` in `index.json`, `gitCommit` in `nik.lock`) and `sha256`. Do not drop older builds on rebuild. `builtAtUtc` must stay ISO 8601 UTC (`yyyy-MM-ddTHH:mm:ssZ`): `nik` picks the newest build by comparing it as text.
+- **Index history:** `index.json` keeps the newest `-KeepBuilds` (default 10) builds per `fpc.version` and `host.triplet` (for `compilers`) or `target.triplet` (for `targetUnits`), because `nik.lock` pins a compiler build by commit (`git.commit` in `index.json`, `gitCommit` in `nik.lock`) and `sha256`. Do not drop older builds on rebuild. `builtAtUtc` must stay ISO 8601 UTC (`yyyy-MM-ddTHH:mm:ssZ`): `nik` picks the newest build by comparing it as text.
 
-> **Note:** `.\build.ps1` compiles Free Pascal from source and takes several minutes; only run a full compile when modifying the SDK build/packaging logic itself.
+> **Note:** `.\build.ps1` compiles Free Pascal from source and takes several minutes; only run a full compile when modifying the build or packaging logic itself.

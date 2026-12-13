@@ -1,10 +1,11 @@
 <#
 .SYNOPSIS
-    Generates index.json and release-notes.md and publishes FreePascal SDK archives to GitHub Releases.
+    Generates index.json and release-notes.md and publishes Free Pascal SDK component archives to GitHub Releases.
 
 .DESCRIPTION
-    Merges newly built nikrun-fpc-sdk-*.zip archives (reading sdk-manifest.json directly from each ZIP)
-    with an existing index.json from GitHub Releases (or -ExistingIndexPath), writes the updated
+    Merges newly built SDK component archives (Compiler nikrun-fpc-sdk-*.zip, Target Units nikrun-fpc-target-*.zip,
+    Cross-Tools nikrun-cross-tools-*.zip, Sysroot nikrun-sysroot-*.zip), reading component.json directly from each
+    ZIP and dispatching on its 'kind' (compiler | targetunits | crosstools | sysroot), with an existing index.json from GitHub Releases (or -ExistingIndexPath), writes the updated
     index.json and Markdown release notes (via format-release-notes.ps1), uploads assets via 'gh',
     and removes the assets of pruned builds. Use -DryRun to test index and release-notes generation locally
     without modifying GitHub Releases.
@@ -140,25 +141,55 @@ function ConvertTo-IsoUtc {
     return $utc.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
 }
 
-function Read-ZipManifestJson {
+# SDK component kinds: 'kind' value in component.json -> prose label
+$ComponentKindLabels = [ordered]@{
+    compiler    = 'Compiler'
+    targetunits = 'Target Units'
+    crosstools  = 'Cross-Tools'
+    sysroot     = 'Sysroot'
+}
+
+# Archive file name prefix -> component kind it must contain (names are unchanged; the kind decides)
+$ComponentArchivePatterns = [ordered]@{
+    'nikrun-fpc-sdk-*.zip'     = 'compiler'
+    'nikrun-fpc-target-*.zip'  = 'targetunits'
+    'nikrun-cross-tools-*.zip' = 'crosstools'
+    'nikrun-sysroot-*.zip'     = 'sysroot'
+}
+
+# Reads component.json from the archive root (or from its single top-level directory).
+function Read-ZipComponentJson {
     param(
         [Parameter(Mandatory = $true)]
-        [string]$ZipPath,
-        [Parameter()]
-        [string]$EntryName = 'sdk-manifest.json'
+        [string]$ZipPath
     )
+    $zipName = [System.IO.Path]::GetFileName($ZipPath)
     $archive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
     try {
-        $entry = $archive.GetEntry($EntryName)
+        $entry = $archive.GetEntry('component.json')
         if ($null -eq $entry) {
-            throw "$EntryName missing inside $([System.IO.Path]::GetFileName($ZipPath))"
+            $topLevel = @(
+                $archive.Entries |
+                    ForEach-Object { ($_.FullName -replace '\\', '/').Split('/')[0] } |
+                    Where-Object { $_ -ne '' } |
+                    Select-Object -Unique
+            )
+            if ($topLevel.Count -eq 1) {
+                $nestedPath = "$($topLevel[0])/component.json"
+                $entry = $archive.Entries |
+                    Where-Object { ($_.FullName -replace '\\', '/') -eq $nestedPath } |
+                    Select-Object -First 1
+            }
+        }
+        if ($null -eq $entry) {
+            throw "component.json missing inside $zipName"
         }
         $stream = $entry.Open()
         try {
             $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::UTF8)
             try {
                 $rawJson = $reader.ReadToEnd()
-                return ($rawJson | ConvertFrom-Json)
+                $manifest = $rawJson | ConvertFrom-Json
             } finally {
                 $reader.Dispose()
             }
@@ -168,6 +199,19 @@ function Read-ZipManifestJson {
     } finally {
         $archive.Dispose()
     }
+
+    $schemaVersion = [string](Get-PropValue $manifest 'schemaVersion' '')
+    if ($schemaVersion -ne '1') {
+        throw "component.json in $zipName has unsupported schemaVersion '$schemaVersion' (expected 1)."
+    }
+    $kind = [string](Get-PropValue $manifest 'kind' '')
+    if ([string]::IsNullOrWhiteSpace($kind)) {
+        throw "component.json in $zipName has no kind (expected one of: $($ComponentKindLabels.Keys -join ', '))."
+    }
+    if (-not $ComponentKindLabels.Contains($kind)) {
+        throw "component.json in $zipName has unknown kind '$kind' (expected one of: $($ComponentKindLabels.Keys -join ', '))."
+    }
+    return $manifest
 }
 
 function Prune-BuildGroupMap {
@@ -213,36 +257,40 @@ if (-not $RefreshNotesOnly.IsPresent) {
     New-Item -ItemType Directory -Force -Path $InputDir | Out-Null
 }
 
-$zips = @(
-    if (Test-Path $InputDir) {
-        Get-ChildItem -Path $InputDir -Filter 'nikrun-fpc-sdk-*.zip' -ErrorAction SilentlyContinue
+# Every component archive is read once; its component.json kind decides where it is indexed.
+$componentArchives = @{
+    compiler    = [System.Collections.Generic.List[object]]::new()
+    targetunits = [System.Collections.Generic.List[object]]::new()
+    crosstools  = [System.Collections.Generic.List[object]]::new()
+    sysroot     = [System.Collections.Generic.List[object]]::new()
+}
+if ((-not $RefreshNotesOnly.IsPresent) -and (Test-Path $InputDir)) {
+    foreach ($pattern in $ComponentArchivePatterns.Keys) {
+        $expectedKind = $ComponentArchivePatterns[$pattern]
+        foreach ($zip in @(Get-ChildItem -Path $InputDir -Filter $pattern -ErrorAction SilentlyContinue)) {
+            $manifest = Read-ZipComponentJson -ZipPath $zip.FullName
+            $kind     = [string]$manifest.kind
+            if ($kind -ne $expectedKind) {
+                throw "component.json in $($zip.Name) describes $($ComponentKindLabels[$kind]), expected $($ComponentKindLabels[$expectedKind])."
+            }
+            $componentArchives[$kind].Add([PSCustomObject]@{ Zip = $zip; Manifest = $manifest })
+        }
     }
-)
-$targetZips = @(
-    if (Test-Path $InputDir) {
-        Get-ChildItem -Path $InputDir -Filter 'nikrun-fpc-target-*.zip' -ErrorAction SilentlyContinue
-    }
-)
-$crossToolsZips = @(
-    if (Test-Path $InputDir) {
-        Get-ChildItem -Path $InputDir -Filter 'nikrun-cross-tools-*.zip' -ErrorAction SilentlyContinue
-    }
-)
-$sysrootZips = @(
-    if (Test-Path $InputDir) {
-        Get-ChildItem -Path $InputDir -Filter 'nikrun-sysroot-*.zip' -ErrorAction SilentlyContinue
-    }
-)
+}
+$compilerArchives    = @($componentArchives['compiler'])
+$targetUnitsArchives = @($componentArchives['targetunits'])
+$crossToolsArchives  = @($componentArchives['crosstools'])
+$sysrootArchives     = @($componentArchives['sysroot'])
 
-if ((-not $RefreshNotesOnly.IsPresent) -and ($zips.Count -eq 0) -and ($targetZips.Count -eq 0) -and ($crossToolsZips.Count -eq 0) -and ($sysrootZips.Count -eq 0)) {
-    throw "No FPC SDK, Target Pack, Cross-Tools, or Sysroot zip artifacts were found in '$InputDir' to publish."
+if ((-not $RefreshNotesOnly.IsPresent) -and ($compilerArchives.Count -eq 0) -and ($targetUnitsArchives.Count -eq 0) -and ($crossToolsArchives.Count -eq 0) -and ($sysrootArchives.Count -eq 0)) {
+    throw "No Compiler, Target Units, Cross-Tools or Sysroot archives were found in '$InputDir' to publish."
 }
 
 $repoDisplay = if (-not [string]::IsNullOrWhiteSpace($Repository)) { $Repository } else { 'local' }
 if ($RefreshNotesOnly.IsPresent) {
     Write-Host "==> Refreshing release notes for '$ReleaseTag' ($repoDisplay) from existing index.json..." -ForegroundColor Cyan
 } else {
-    Write-Host "==> Preparing release '$ReleaseTag' ($repoDisplay) with $($zips.Count) SDK(s), $($targetZips.Count) Target Pack(s), $($crossToolsZips.Count) Cross-Tools, $($sysrootZips.Count) Sysroot(s)..." -ForegroundColor Cyan
+    Write-Host "==> Preparing release '$ReleaseTag' ($repoDisplay) with $($compilerArchives.Count) Compiler(s), $($targetUnitsArchives.Count) Target Units, $($crossToolsArchives.Count) Cross-Tools, $($sysrootArchives.Count) Sysroot(s)..." -ForegroundColor Cyan
 }
 
 # Load existing index.json from local file or GitHub Release so partial branch/target runs merge cleanly
@@ -288,7 +336,7 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($indexSourcePath) -and (Test-Path $indexSourcePath)) {
         try {
             $existingIdx = Get-Content -Path $indexSourcePath -Raw | ConvertFrom-Json
-            foreach ($entry in @(Get-PropValue $existingIdx 'sdks' @())) {
+            foreach ($entry in @(Get-PropValue $existingIdx 'compilers' @())) {
                 $fpcObj     = Get-PropValue $entry 'fpc' $null
                 $gitObj     = Get-PropValue $entry 'git' $null
                 $hostObj    = Get-PropValue $entry 'host' $null
@@ -316,7 +364,7 @@ try {
                     downloadUrl = [string](Get-PropValue $entry 'downloadUrl' '')
                 }
             }
-            foreach ($entry in @(Get-PropValue $existingIdx 'targets' @())) {
+            foreach ($entry in @(Get-PropValue $existingIdx 'targetUnits' @())) {
                 $fpcObj        = Get-PropValue $entry 'fpc' $null
                 $gitObj        = Get-PropValue $entry 'git' $null
                 $targetObj     = Get-PropValue $entry 'target' $null
@@ -387,7 +435,7 @@ try {
                     downloadUrl   = [string](Get-PropValue $entry 'downloadUrl' '')
                 }
             }
-            Write-Host "    Loaded $($sdkMap.Count) SDK(s), $($targetMap.Count) Target Pack(s), $($crossToolsMap.Count) Cross-Tools, $($sysrootMap.Count) Sysroot(s) from '$ReleaseTag'." -ForegroundColor Gray
+            Write-Host "    Loaded $($sdkMap.Count) Compiler(s), $($targetMap.Count) Target Units, $($crossToolsMap.Count) Cross-Tools, $($sysrootMap.Count) Sysroot(s) from '$ReleaseTag'." -ForegroundColor Gray
         } catch {
             if ($RefreshNotesOnly.IsPresent) {
                 throw "Failed to parse existing index.json: $_"
@@ -401,16 +449,17 @@ try {
     }
 }
 
-if ($RefreshNotesOnly.IsPresent -and ($sdkMap.Count -eq 0)) {
+if ($RefreshNotesOnly.IsPresent -and ($sdkMap.Count -eq 0) -and ($targetMap.Count -eq 0) -and ($crossToolsMap.Count -eq 0) -and ($sysrootMap.Count -eq 0)) {
     throw "Cannot refresh release notes: no existing index.json entries found for release '$ReleaseTag'."
 }
 
 $supersededAssets = [System.Collections.Generic.List[string]]::new()
 
 if (-not $RefreshNotesOnly.IsPresent) {
-    foreach ($zip in $zips) {
+    foreach ($archiveItem in $compilerArchives) {
+        $zip                = $archiveItem.Zip
+        $manifest           = $archiveItem.Manifest
         $sha256             = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        $manifest           = Read-ZipManifestJson -ZipPath $zip.FullName -EntryName 'sdk-manifest.json'
         $manifestFpc        = Get-PropValue $manifest 'fpc' $null
         $manifestGit        = Get-PropValue $manifest 'git' $null
         $manifestHost       = Get-PropValue $manifest 'host' $null
@@ -433,10 +482,10 @@ if (-not $RefreshNotesOnly.IsPresent) {
         ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique
 
         if ([string]::IsNullOrWhiteSpace($manifestSdkId)) {
-            throw "sdk-manifest.json in $($zip.Name) has no id."
+            throw "component.json in $($zip.Name) has no id."
         }
         if ($null -eq $manifestHost -or [string]::IsNullOrWhiteSpace($manifestHostTriplet)) {
-            throw "sdk-manifest.json in $($zip.Name) is missing host.triplet."
+            throw "component.json in $($zip.Name) is missing host.triplet."
         }
 
         if ($sdkMap.Contains($manifestSdkId)) {
@@ -472,12 +521,13 @@ if (-not $RefreshNotesOnly.IsPresent) {
             sha256      = $sha256
             downloadUrl = $downloadUrl
         }
-        Write-Host " [+] Indexed SDK $manifestSdkId (branch: $($gitEntry.ref), commit: $($gitEntry.commitShort), $([math]::Round($zip.Length / 1MB, 2)) MB)" -ForegroundColor Green
+        Write-Host " [+] Indexed Compiler $manifestSdkId (branch: $($gitEntry.ref), commit: $($gitEntry.commitShort), $([math]::Round($zip.Length / 1MB, 2)) MB)" -ForegroundColor Green
     }
 
-    foreach ($zip in $targetZips) {
+    foreach ($archiveItem in $targetUnitsArchives) {
+        $zip                  = $archiveItem.Zip
+        $manifest             = $archiveItem.Manifest
         $sha256               = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        $manifest             = Read-ZipManifestJson -ZipPath $zip.FullName -EntryName 'target-manifest.json'
         $manifestFpc          = Get-PropValue $manifest 'fpc' $null
         $manifestGit          = Get-PropValue $manifest 'git' $null
         $manifestTarget       = Get-PropValue $manifest 'target' $null
@@ -489,10 +539,10 @@ if (-not $RefreshNotesOnly.IsPresent) {
         $manifestBuiltAt      = ConvertTo-IsoUtc (Get-PropValue $manifest 'builtAtUtc' '')
 
         if ([string]::IsNullOrWhiteSpace($manifestTargetId)) {
-            throw "target-manifest.json in $($zip.Name) has no id."
+            throw "component.json in $($zip.Name) has no id."
         }
         if ($null -eq $manifestTarget -or [string]::IsNullOrWhiteSpace($manifestTriplet)) {
-            throw "target-manifest.json in $($zip.Name) is missing target.triplet."
+            throw "component.json in $($zip.Name) is missing target.triplet."
         }
 
         if ($targetMap.Contains($manifestTargetId)) {
@@ -527,15 +577,16 @@ if (-not $RefreshNotesOnly.IsPresent) {
             sha256      = $sha256
             downloadUrl = $downloadUrl
         }
-        Write-Host " [+] Indexed Target Pack $manifestTargetId (branch: $($gitEntry.ref), commit: $($gitEntry.commitShort), $([math]::Round($zip.Length / 1MB, 2)) MB)" -ForegroundColor Green
+        Write-Host " [+] Indexed Target Units $manifestTargetId (branch: $($gitEntry.ref), commit: $($gitEntry.commitShort), $([math]::Round($zip.Length / 1MB, 2)) MB)" -ForegroundColor Green
     }
 
     Prune-BuildGroupMap -Map $sdkMap -PlatformKey 'host' -KeepCount $KeepBuilds -SupersededList $supersededAssets
     Prune-BuildGroupMap -Map $targetMap -PlatformKey 'target' -KeepCount $KeepBuilds -SupersededList $supersededAssets
 
-    foreach ($zip in $crossToolsZips) {
+    foreach ($archiveItem in $crossToolsArchives) {
+        $zip           = $archiveItem.Zip
+        $manifest      = $archiveItem.Manifest
         $sha256        = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        $manifest      = Read-ZipManifestJson -ZipPath $zip.FullName -EntryName 'tools-manifest.json'
         $manifestHost  = Get-PropValue $manifest 'host' $null
         $manifestId    = [string](Get-PropValue $manifest 'id' '')
         $manifestVer   = [string](Get-PropValue $manifest 'version' '')
@@ -547,7 +598,7 @@ if (-not $RefreshNotesOnly.IsPresent) {
         $manifestBuilt = ConvertTo-IsoUtc (Get-PropValue $manifest 'builtAtUtc' '')
 
         if ([string]::IsNullOrWhiteSpace($manifestId) -or [string]::IsNullOrWhiteSpace($manifestHTrip)) {
-            throw "tools-manifest.json in $($zip.Name) is missing id or host.triplet."
+            throw "component.json in $($zip.Name) is missing id or host.triplet."
         }
         if ($crossToolsMap.Contains($manifestId)) {
             $replacedFile = [string]$crossToolsMap[$manifestId].fileName
@@ -576,9 +627,10 @@ if (-not $RefreshNotesOnly.IsPresent) {
         Write-Host " [+] Indexed Cross-Tools $manifestId (host: $manifestHTrip, targetOs: $manifestTOs, $([math]::Round($zip.Length / 1MB, 2)) MB)" -ForegroundColor Green
     }
 
-    foreach ($zip in $sysrootZips) {
+    foreach ($archiveItem in $sysrootArchives) {
+        $zip            = $archiveItem.Zip
+        $manifest       = $archiveItem.Manifest
         $sha256         = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        $manifest       = Read-ZipManifestJson -ZipPath $zip.FullName -EntryName 'sysroot-manifest.json'
         $manifestTarget = Get-PropValue $manifest 'target' $null
         $manifestPaths  = Get-PropValue $manifest 'paths' $null
         $manifestId     = [string](Get-PropValue $manifest 'id' '')
@@ -591,7 +643,7 @@ if (-not $RefreshNotesOnly.IsPresent) {
         $manifestBuilt  = ConvertTo-IsoUtc (Get-PropValue $manifest 'builtAtUtc' '')
 
         if ([string]::IsNullOrWhiteSpace($manifestId) -or [string]::IsNullOrWhiteSpace($manifestTTrip)) {
-            throw "sysroot-manifest.json in $($zip.Name) is missing id or target.triplet."
+            throw "component.json in $($zip.Name) is missing id or target.triplet."
         }
         if ($sysrootMap.Contains($manifestId)) {
             $replacedFile = [string]$sysrootMap[$manifestId].fileName
@@ -682,8 +734,8 @@ if ($needsAssetPublish) {
         schemaVersion = 1
         releaseTag    = $ReleaseTag
         updatedAtUtc  = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-        sdks          = $sortedSdks
-        targets       = $sortedTargets
+        compilers     = $sortedSdks
+        targetUnits   = $sortedTargets
         crossTools    = $sortedCrossTools
         sysroots      = $sortedSysroots
     }
@@ -694,12 +746,12 @@ if ($needsAssetPublish) {
     }
     $indexJson = ($indexObj | ConvertTo-Json -Depth 6) + "`n"
     [System.IO.File]::WriteAllText($IndexOutputPath, $indexJson, [System.Text.UTF8Encoding]::new($false))
-    Write-Host "    Wrote index.json ($($sortedSdks.Count) SDKs, $($sortedTargets.Count) Target Packs, $($sortedCrossTools.Count) Cross-Tools, $($sortedSysroots.Count) Sysroots) -> $IndexOutputPath" -ForegroundColor Gray
+    Write-Host "    Wrote index.json ($($sortedSdks.Count) Compilers, $($sortedTargets.Count) Target Units, $($sortedCrossTools.Count) Cross-Tools, $($sortedSysroots.Count) Sysroots) -> $IndexOutputPath" -ForegroundColor Gray
 }
 
 $formatNotesScript = Join-Path $ScriptRoot 'format-release-notes.ps1'
 & $formatNotesScript `
-    -Sdks $sortedSdks `
+    -Compilers $sortedSdks `
     -CrossTools $sortedCrossTools `
     -Sysroots $sortedSysroots `
     -Repository $Repository `
@@ -734,20 +786,19 @@ if ($viewExit -ne 0) {
         throw "Release '$ReleaseTag' does not exist on $Repository."
     }
     Write-Host "==> Creating new GitHub Release '$ReleaseTag'..." -ForegroundColor Cyan
-    & gh release create $ReleaseTag --repo $Repository --title "FreePascal SDKs" --notes-file $NotesOutputPath
+    & gh release create $ReleaseTag --repo $Repository --title "Free Pascal SDK" --notes-file $NotesOutputPath
     if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
 } else {
     Write-Host "==> Updating existing GitHub Release '$ReleaseTag'..." -ForegroundColor Cyan
-    & gh release edit $ReleaseTag --repo $Repository --title "FreePascal SDKs" --notes-file $NotesOutputPath
+    & gh release edit $ReleaseTag --repo $Repository --title "Free Pascal SDK" --notes-file $NotesOutputPath
     if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
 }
 
 if ($needsAssetPublish) {
     $assetsToUpload = @()
-    $assetsToUpload += @(Get-ChildItem -Path $InputDir -Filter 'nikrun-fpc-sdk-*.zip' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-    $assetsToUpload += @(Get-ChildItem -Path $InputDir -Filter 'nikrun-fpc-target-*.zip' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-    $assetsToUpload += @(Get-ChildItem -Path $InputDir -Filter 'nikrun-cross-tools-*.zip' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-    $assetsToUpload += @(Get-ChildItem -Path $InputDir -Filter 'nikrun-sysroot-*.zip' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    foreach ($archiveItem in @($compilerArchives + $targetUnitsArchives + $crossToolsArchives + $sysrootArchives)) {
+        $assetsToUpload += $archiveItem.Zip.FullName
+    }
     $assetsToUpload += $IndexOutputPath
 
     Write-Host "==> Uploading $($assetsToUpload.Count) asset(s) to GitHub Release '$ReleaseTag'..." -ForegroundColor Cyan

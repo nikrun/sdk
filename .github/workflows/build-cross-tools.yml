@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Publish built cross-tools & sysroot packs to GitHub Releases'
+        description: 'Publish built Cross-Tools & Sysroot archives to GitHub Releases'
         required: true
         default: true
         type: boolean
@@ -30,7 +30,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Build Debian 11 (glibc 2.31) Sysroot Pack
+      - name: Build Debian 11 (glibc 2.31) Sysroot
         shell: bash
         run: |
           sudo apt-get update
@@ -78,7 +78,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Build GNU Cross-Binutils Pack
+      - name: Build GNU Binutils Cross-Tools
         shell: bash
         run: |
           set -euo pipefail
@@ -144,7 +144,11 @@ jobs:
           path: release-input
           merge-multiple: true
 
-      - name: Publish Packs & Update index.json
+      - name: Test index.json Merge
+        shell: pwsh
+        run: ./test-publish-release.ps1
+
+      - name: Publish Cross-Tools & Sysroots and Update index.json
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

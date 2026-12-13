@@ -339,10 +339,10 @@ build_target_binutils "aarch64-linux" "aarch64-linux-gnu"
 
 BUILT_AT_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-cat > "$PACK_STAGE/tools-manifest.json" <<EOF
+cat > "$PACK_STAGE/component.json" <<EOF
 {
   "schemaVersion": 1,
-  "kind": "cross-tools",
+  "kind": "crosstools",
   "id": "$PACK_ID",
   "version": "$VERSION",
   "host": {
@@ -371,8 +371,8 @@ if [ -f "$REPO_ROOT/LICENSE" ]; then
 fi
 
 cat > "$PACK_STAGE/licenses/THIRD-PARTY-NOTICES.txt" <<EOF
-Nikrun Cross-Tools Pack ($PACK_ID)
-====================================================
+Nikrun Cross-Tools ($PACK_ID)
+===============================================
 
 Tools      : GNU Binutils $VERSION (as, ld, ar, strip, objcopy)
 Host       : $HOST_TRIPLET
@@ -404,4 +404,4 @@ with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED, compressle
                 zf.writestr(zinfo, f.read())
 PYEOF
 
-echo " [OK] Created Cross-Tools Pack: $ZIP_PATH"
+echo " [OK] Created Cross-Tools: $ZIP_PATH"

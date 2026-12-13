@@ -1,13 +1,14 @@
 <#
 .SYNOPSIS
-    Builds a portable, self-contained FreePascal SDK archive for the Nikrun ecosystem from a Git branch or repository URL.
+    Builds portable Free Pascal Compiler and Target Units archives for the Nikrun ecosystem from a Git branch or repository URL.
 
 .DESCRIPTION
-    Validates the target Git repository and branch/ref, fetches FreePascal sources, verifies
-    authentic FreePascal source layout, extracts the compiler version directly from
-    compiler/version.pas, compiles the compiler, RTL, and standard packages in an isolated
-    environment, bundles clean source files for IDE code completion, and packages the result
-    as nikrun-fpc-sdk-<version>-<commitShortSha>-<cpu>-<os>.zip.
+    Validates the target Git repository and branch/ref, fetches Free Pascal sources, verifies
+    authentic Free Pascal source layout, extracts the compiler version directly from
+    compiler/version.pas, compiles the compiler, companion cross-compiler, RTL, and standard
+    packages in an isolated environment, bundles clean source files for IDE code completion,
+    and packages the result as Compiler (nikrun-fpc-sdk-<version>-<commitShortSha>-<cpu>-<os>.zip)
+    and Target Units (nikrun-fpc-target-<version>-<commitShortSha>-<cpu>-<os>.zip) SDK components.
 
 .EXAMPLE
     .\build.ps1
@@ -330,11 +331,11 @@ function Ensure-FpcSources {
     $gitDir      = Join-Path $cacheSrcDir '.git'
 
     if ($ReuseIfPresent -and (Test-Path (Join-Path $cacheSrcDir 'compiler\version.pas'))) {
-        Write-Info "Using cached bootstrap FreePascal source ($RefName) in $cacheSrcDir"
+        Write-Info "Using cached bootstrap Free Pascal source ($RefName) in $cacheSrcDir"
         return $cacheSrcDir
     }
 
-    Write-Step "Fetching FreePascal source ('$RefName') from $RepoUrl..."
+    Write-Step "Fetching Free Pascal source ('$RefName') from $RepoUrl..."
     if (-not (Test-Path $gitDir)) {
         if (Test-Path $cacheSrcDir) {
             Remove-Item -Recurse -Force $cacheSrcDir
@@ -379,7 +380,7 @@ function Get-FpcSourceMetadata {
 
     foreach ($required in @($versionPas, $makefileFpc, $compilerDir, $rtlDir, $packagesDir)) {
         if (-not (Test-Path $required)) {
-            throw "Repository '$RepoUrl' (ref '$RefName') is not a valid FreePascal source tree (missing '$(Split-Path -Leaf $required)')."
+            throw "Repository '$RepoUrl' (ref '$RefName') is not a valid Free Pascal source tree (missing '$(Split-Path -Leaf $required)')."
         }
     }
 
@@ -390,7 +391,7 @@ function Get-FpcSourceMetadata {
     $minorMatch = [regex]::Match($versionContent, "(?m)^\s*minorpatch\s*=\s*'([A-Za-z0-9._-]*)'\s*;")
 
     if (-not ($verMatch.Success -and $relMatch.Success -and $patchMatch.Success)) {
-        throw "Unable to parse FreePascal version constants (version_nr / release_nr / patch_nr) from '$versionPas'."
+        throw "Unable to parse Free Pascal version constants (version_nr / release_nr / patch_nr) from '$versionPas'."
     }
 
     $versionNr  = $verMatch.Groups[1].Value
@@ -941,7 +942,7 @@ $FetchRef         = if (-not [string]::IsNullOrWhiteSpace($Commit)) { $Commit.Tr
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 
-# 2. Validate Git repository, fetch sources, and inspect FreePascal compiler/version.pas
+# 2. Validate Git repository, fetch sources, and inspect Free Pascal compiler/version.pas
 Write-Step "Validating Git repository..."
 Assert-ValidGitRepository -RepositoryUrl $EffectiveRepoUrl
 Write-Success "Verified reachable Git repository: $EffectiveRepoUrl"
@@ -972,10 +973,10 @@ if ($SdkHostOs -eq 'win64' -and $SdkHostCpu -eq 'aarch64' -and (-not $FpcMeta.Su
 }
 $TargetTriplet = $SdkHostTriplet
 
-$ExeExt       = if ($SdkHostOs -eq 'win64') { '.exe' } else { '' }
-$PpcName      = $VersionsConfig.compilerBinaries.$SdkHostCpu + $ExeExt
-$SdkId        = "nikrun-fpc-sdk-$FpcVersion-$gitCommitShort-$SdkHostTriplet"
-$TargetPackId = "nikrun-fpc-target-$FpcVersion-$gitCommitShort-$SdkHostTriplet"
+$ExeExt        = if ($SdkHostOs -eq 'win64') { '.exe' } else { '' }
+$PpcName       = $VersionsConfig.compilerBinaries.$SdkHostCpu + $ExeExt
+$SdkId         = "nikrun-fpc-sdk-$FpcVersion-$gitCommitShort-$SdkHostTriplet"
+$TargetUnitsId = "nikrun-fpc-target-$FpcVersion-$gitCommitShort-$SdkHostTriplet"
 
 $CrossTargetCpu = if ($SdkHostCpu -eq 'aarch64') {
     'x86_64'
@@ -995,13 +996,13 @@ $CrossPpcName = if ($null -ne $CrossPpcProp -and (-not [string]::IsNullOrWhiteSp
     ''
 }
 
-Write-Step "Nikrun FPC SDK Builder"
+Write-Step "Nikrun Free Pascal SDK Builder"
 Write-Info "Build Machine  : $HostCpu-$HostOs"
-Write-Info "SDK Host       : $SdkHostTriplet"
+Write-Info "Compiler Host  : $SdkHostTriplet"
 if (-not [string]::IsNullOrWhiteSpace($CrossPpcName) -and (-not $SkipCrossCompiler)) {
     Write-Info "Cross Compiler : $CrossPpcName (for $CrossTargetCpu)"
 }
-Write-Info "Target Pack ID : $TargetPackId"
+Write-Info "Target Units ID: $TargetUnitsId"
 Write-Info "Git Repository : $EffectiveRepoUrl"
 Write-Info "Branch / Ref   : $EffectiveBranch"
 Write-Info "Commit SHA     : $gitCommitFull ($gitCommitShort)"
@@ -1009,13 +1010,13 @@ if (-not [string]::IsNullOrWhiteSpace($gitCommitDate)) {
     Write-Info "Commit Date    : $gitCommitDate"
 }
 Write-Info "FPC Version    : $FpcVersion (from compiler/version.pas)"
-Write-Info "SDK Identifier : $SdkId"
+Write-Info "Compiler ID    : $SdkId"
 
 if ($VerifySourceOnly) {
     Write-Success "Source verification completed (-VerifySourceOnly)."
     return [PSCustomObject]@{
         SdkId              = $SdkId
-        TargetPackId       = $TargetPackId
+        TargetUnitsId      = $TargetUnitsId
         FpcVersion         = $FpcVersion
         GitRepo            = $EffectiveRepoUrl
         GitRef             = $EffectiveBranch
@@ -1046,7 +1047,7 @@ New-Item -ItemType Directory -Force -Path $StageBin | Out-Null
 New-Item -ItemType Directory -Force -Path $StageUnits | Out-Null
 New-Item -ItemType Directory -Force -Path $StageSrc | Out-Null
 
-# 3. Prepare isolated bootstrap compiler & compile FreePascal SDK from source
+# 3. Prepare isolated bootstrap compiler & compile Free Pascal Compiler from source
 Write-Step "Building FPC $FpcVersion ($EffectiveBranch @ $gitCommitShort) from source..."
 $base    = Ensure-BootstrapFpc -TargetSourceRoot $srcRoot
 $bootPpc = $base.PpcPath
@@ -1227,8 +1228,8 @@ foreach ($licCandidate in @(
     }
 }
 $NoticeText = @(
-    "Nikrun Portable Free Pascal SDK ($SdkId)"
-    "========================================"
+    "Nikrun Free Pascal Compiler ($SdkId)"
+    "====================================="
     ""
     "Upstream Free Pascal Source Repository : $EffectiveRepoUrl"
     "Upstream Git Branch / Ref              : $EffectiveBranch"
@@ -1362,7 +1363,7 @@ if ((-not $SkipCrossCompiler) -and (-not [string]::IsNullOrWhiteSpace($CrossTarg
     $CrossCompilersMap[$CrossTargetCpu] = "bin/$SdkHostTriplet/$CrossPpcName"
 }
 
-# 5. Write sdk-manifest.json (schemaVersion 1: explicit host object + paths.crossCompilers)
+# 5. Write the Compiler component.json (schemaVersion 1, kind compiler: explicit host object + paths.crossCompilers)
 $BuiltAtUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
 $PathsManifest = [ordered]@{
     bin            = "bin/$SdkHostTriplet"
@@ -1376,6 +1377,7 @@ $PathsManifest = [ordered]@{
 }
 $Manifest = [ordered]@{
     schemaVersion = 1
+    kind          = 'compiler'
     id            = $SdkId
     fpc           = [ordered]@{
         version = $FpcVersion
@@ -1395,12 +1397,12 @@ $Manifest = [ordered]@{
     builtAtUtc    = $BuiltAtUtc
     paths         = $PathsManifest
 }
-$ManifestPath = Join-Path $StageDir 'sdk-manifest.json'
-$Manifest | ConvertTo-Json -Depth 5 | Set-Content -Path $ManifestPath -Encoding UTF8
-Write-Success "Created SDK manifest: $ManifestPath"
+$ManifestPath = Join-Path $StageDir 'component.json'
+[System.IO.File]::WriteAllText($ManifestPath, ($Manifest | ConvertTo-Json -Depth 5) + "`n", [System.Text.UTF8Encoding]::new($false))
+Write-Success "Created Compiler component.json: $ManifestPath"
 
-# 5b. Stage host-independent Target Units Pack (nikrun-fpc-target-<version>-<commit>-<targetTriplet>)
-$TargetStageDir   = Join-Path $WorkDir "stage\$TargetPackId"
+# 5b. Stage host-independent Target Units (component kind targetunits, nikrun-fpc-target-<version>-<commit>-<targetTriplet>)
+$TargetStageDir   = Join-Path $WorkDir "stage\$TargetUnitsId"
 $TargetStageUnits = Join-Path $TargetStageDir "units\$SdkHostTriplet"
 $TargetStageLic   = Join-Path $TargetStageDir 'licenses'
 if (Test-Path $TargetStageDir) {
@@ -1415,8 +1417,8 @@ foreach ($licFile in @('COPYING.FPC-RTL-Linking-Exception.txt', 'COPYING.FPC-RTL
     }
 }
 $TargetNoticeText = @(
-    "Nikrun Free Pascal Target Units Pack ($TargetPackId)"
-    "==================================================="
+    "Nikrun Free Pascal Target Units ($TargetUnitsId)"
+    "=============================================="
     ""
     "Upstream Free Pascal Source Repository : $EffectiveRepoUrl"
     "Upstream Git Branch / Ref              : $EffectiveBranch"
@@ -1431,7 +1433,8 @@ $TargetNoticeText = @(
 
 $TargetManifest = [ordered]@{
     schemaVersion = 1
-    id            = $TargetPackId
+    kind          = 'targetunits'
+    id            = $TargetUnitsId
     fpc           = [ordered]@{
         version = $FpcVersion
     }
@@ -1452,9 +1455,9 @@ $TargetManifest = [ordered]@{
         units = "units/$SdkHostTriplet"
     }
 }
-$TargetManifestPath = Join-Path $TargetStageDir 'target-manifest.json'
-$TargetManifest | ConvertTo-Json -Depth 5 | Set-Content -Path $TargetManifestPath -Encoding UTF8
-Write-Success "Created Target Pack manifest: $TargetManifestPath"
+$TargetManifestPath = Join-Path $TargetStageDir 'component.json'
+[System.IO.File]::WriteAllText($TargetManifestPath, ($TargetManifest | ConvertTo-Json -Depth 5) + "`n", [System.Text.UTF8Encoding]::new($false))
+Write-Success "Created Target Units component.json: $TargetManifestPath"
 
 function New-PortableZipArchive {
     param(
@@ -1497,25 +1500,25 @@ function New-PortableZipArchive {
     Write-Success "SHA256         : $hash"
 }
 
-# 6. Create portable ZIP archives (Host SDK + Target Units Pack)
-$ZipFilePath       = Join-Path $OutputDir "$SdkId.zip"
-$TargetPackZipPath = Join-Path $OutputDir "$TargetPackId.zip"
+# 6. Create portable ZIP archives (Compiler + Target Units)
+$ZipFilePath        = Join-Path $OutputDir "$SdkId.zip"
+$TargetUnitsZipPath = Join-Path $OutputDir "$TargetUnitsId.zip"
 if (-not $SkipZip) {
     if ($HostOs -ne 'win64' -and (Get-Command chmod -ErrorAction SilentlyContinue)) {
         & chmod -R +x $StageBin | Out-Host
     }
-    New-PortableZipArchive -SourceDir $StageDir -ArchivePath $ZipFilePath -Label 'FPC SDK'
-    New-PortableZipArchive -SourceDir $TargetStageDir -ArchivePath $TargetPackZipPath -Label 'Target Units Pack'
+    New-PortableZipArchive -SourceDir $StageDir -ArchivePath $ZipFilePath -Label 'Compiler'
+    New-PortableZipArchive -SourceDir $TargetStageDir -ArchivePath $TargetUnitsZipPath -Label 'Target Units'
 }
 
-Write-Host "`nFPC SDK build completed successfully!" -ForegroundColor Green
+Write-Host "`nFree Pascal SDK build completed successfully!" -ForegroundColor Green
 return [PSCustomObject]@{
-    SdkId             = $SdkId
-    StageDir          = $StageDir
-    ZipFilePath       = if (-not $SkipZip) { $ZipFilePath } else { $null }
-    Manifest          = $Manifest
-    TargetPackId      = $TargetPackId
-    TargetStageDir    = $TargetStageDir
-    TargetPackZipPath = if (-not $SkipZip) { $TargetPackZipPath } else { $null }
-    TargetManifest    = $TargetManifest
+    SdkId              = $SdkId
+    StageDir           = $StageDir
+    ZipFilePath        = if (-not $SkipZip) { $ZipFilePath } else { $null }
+    Manifest           = $Manifest
+    TargetUnitsId      = $TargetUnitsId
+    TargetStageDir     = $TargetStageDir
+    TargetUnitsZipPath = if (-not $SkipZip) { $TargetUnitsZipPath } else { $null }
+    TargetManifest     = $TargetManifest
 }
