@@ -211,6 +211,15 @@ function Read-ZipComponentJson {
     if (-not $ComponentKindLabels.Contains($kind)) {
         throw "component.json in $zipName has unknown kind '$kind' (expected one of: $($ComponentKindLabels.Keys -join ', '))."
     }
+    if ($kind -in @('compiler', 'targetunits')) {
+        $channel = ([string](Get-PropValue $manifest 'channel' '')).Trim().ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($channel)) {
+            throw "component.json in $zipName has no channel (expected 'stable' or 'insider')."
+        }
+        if ($channel -notin @('stable', 'insider')) {
+            throw "component.json in $zipName has invalid channel '$channel' (expected 'stable' or 'insider')."
+        }
+    }
     return $manifest
 }
 
@@ -337,16 +346,19 @@ try {
         try {
             $existingIdx = Get-Content -Path $indexSourcePath -Raw | ConvertFrom-Json
             foreach ($entry in @(Get-PropValue $existingIdx 'compilers' @())) {
-                $fpcObj     = Get-PropValue $entry 'fpc' $null
-                $gitObj     = Get-PropValue $entry 'git' $null
-                $hostObj    = Get-PropValue $entry 'host' $null
+                $fpcObj       = Get-PropValue $entry 'fpc' $null
+                $gitObj       = Get-PropValue $entry 'git' $null
+                $hostObj      = Get-PropValue $entry 'host' $null
                 if ($null -eq $hostObj) { continue }
-                $entrySdkId = [string](Get-PropValue $entry 'id' '')
+                $entrySdkId   = [string](Get-PropValue $entry 'id' '')
                 if ([string]::IsNullOrWhiteSpace($entrySdkId)) { continue }
-                $crossCpus  = @(Get-PropValue $entry 'crossCpus' @() | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)
+                $entryChannel = ([string](Get-PropValue $entry 'channel' '')).Trim().ToLowerInvariant()
+                if ($entryChannel -notin @('stable', 'insider')) { continue }
+                $crossCpus    = @(Get-PropValue $entry 'crossCpus' @() | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)
 
                 $sdkMap[$entrySdkId] = [ordered]@{
                     id          = $entrySdkId
+                    channel     = $entryChannel
                     fpc         = [ordered]@{
                         version = [string](Get-PropValue $fpcObj 'version' '')
                     }
@@ -371,9 +383,12 @@ try {
                 if ($null -eq $targetObj) { continue }
                 $entryTargetId = [string](Get-PropValue $entry 'id' '')
                 if ([string]::IsNullOrWhiteSpace($entryTargetId)) { continue }
+                $entryChannel  = ([string](Get-PropValue $entry 'channel' '')).Trim().ToLowerInvariant()
+                if ($entryChannel -notin @('stable', 'insider')) { continue }
 
                 $targetMap[$entryTargetId] = [ordered]@{
                     id          = $entryTargetId
+                    channel     = $entryChannel
                     fpc         = [ordered]@{
                         version = [string](Get-PropValue $fpcObj 'version' '')
                     }
@@ -465,6 +480,7 @@ if (-not $RefreshNotesOnly.IsPresent) {
         $manifestHost       = Get-PropValue $manifest 'host' $null
         $manifestPaths      = Get-PropValue $manifest 'paths' $null
         $manifestSdkId      = [string](Get-PropValue $manifest 'id' '')
+        $manifestChannel    = ([string](Get-PropValue $manifest 'channel' '')).Trim().ToLowerInvariant()
         $manifestFpcVer     = [string](Get-PropValue $manifestFpc 'version' '')
         $manifestHostOs     = [string](Get-PropValue $manifestHost 'os' '')
         $manifestHostCpu    = [string](Get-PropValue $manifestHost 'cpu' '')
@@ -505,6 +521,7 @@ if (-not $RefreshNotesOnly.IsPresent) {
         $gitEntry = Convert-IndexEntryGit -GitObj $manifestGit
         $sdkMap[$manifestSdkId] = [ordered]@{
             id          = $manifestSdkId
+            channel     = $manifestChannel
             fpc         = [ordered]@{
                 version = $manifestFpcVer
             }
@@ -532,6 +549,7 @@ if (-not $RefreshNotesOnly.IsPresent) {
         $manifestGit          = Get-PropValue $manifest 'git' $null
         $manifestTarget       = Get-PropValue $manifest 'target' $null
         $manifestTargetId     = [string](Get-PropValue $manifest 'id' '')
+        $manifestChannel      = ([string](Get-PropValue $manifest 'channel' '')).Trim().ToLowerInvariant()
         $manifestFpcVer       = [string](Get-PropValue $manifestFpc 'version' '')
         $manifestTargetOs     = [string](Get-PropValue $manifestTarget 'os' '')
         $manifestTargetCpu    = [string](Get-PropValue $manifestTarget 'cpu' '')
@@ -562,6 +580,7 @@ if (-not $RefreshNotesOnly.IsPresent) {
         $gitEntry = Convert-IndexEntryGit -GitObj $manifestGit
         $targetMap[$manifestTargetId] = [ordered]@{
             id          = $manifestTargetId
+            channel     = $manifestChannel
             fpc         = [ordered]@{
                 version = $manifestFpcVer
             }

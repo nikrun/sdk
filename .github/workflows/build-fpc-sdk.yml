@@ -196,6 +196,7 @@ jobs:
         shell: pwsh
         env:
           MATRIX_BRANCH: ${{ matrix.branch }}
+          MATRIX_CHANNEL: ${{ matrix.channel }}
           MATRIX_REPO_URL: ${{ matrix.repo_url }}
           MATRIX_COMMIT: ${{ matrix.git_commit }}
           MATRIX_TARGET_OS: ${{ matrix.target_os }}
@@ -203,6 +204,7 @@ jobs:
         run: |
           $params = @{
             Branch    = $env:MATRIX_BRANCH
+            Channel   = $env:MATRIX_CHANNEL
             RepoUrl   = $env:MATRIX_REPO_URL
             Commit    = $env:MATRIX_COMMIT
             TargetOs  = $env:MATRIX_TARGET_OS

@@ -30,6 +30,10 @@ param(
     [string]$Commit = '',
 
     [Parameter()]
+    [ValidateSet('', 'stable', 'insider')]
+    [string]$Channel = '',
+
+    [Parameter()]
     [Alias('HostOs')]
     [ValidateSet('auto', 'win64', 'linux', 'darwin')]
     [string]$TargetOs = 'auto',
@@ -939,6 +943,17 @@ $EffectiveBranch  = $ResolvedGit.Branch
 $BranchConfig     = $ResolvedGit.BranchConfig
 $FetchRef         = if (-not [string]::IsNullOrWhiteSpace($Commit)) { $Commit.Trim() } else { $EffectiveBranch }
 
+$EffectiveChannel = if (-not [string]::IsNullOrWhiteSpace($Channel)) {
+    $Channel.Trim().ToLowerInvariant()
+} elseif ($null -ne $BranchConfig -and $null -ne $BranchConfig.PSObject.Properties['channel'] -and -not [string]::IsNullOrWhiteSpace([string]$BranchConfig.channel)) {
+    ([string]$BranchConfig.channel).Trim().ToLowerInvariant()
+} else {
+    'insider'
+}
+if ($EffectiveChannel -notin @('stable', 'insider')) {
+    throw "Invalid channel '$EffectiveChannel' for branch '$EffectiveBranch' (expected 'stable' or 'insider')."
+}
+
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 
@@ -1010,6 +1025,7 @@ if (-not [string]::IsNullOrWhiteSpace($gitCommitDate)) {
     Write-Info "Commit Date    : $gitCommitDate"
 }
 Write-Info "FPC Version    : $FpcVersion (from compiler/version.pas)"
+Write-Info "Channel        : $EffectiveChannel"
 Write-Info "Compiler ID    : $SdkId"
 
 if ($VerifySourceOnly) {
@@ -1017,6 +1033,7 @@ if ($VerifySourceOnly) {
     return [PSCustomObject]@{
         SdkId              = $SdkId
         TargetUnitsId      = $TargetUnitsId
+        Channel            = $EffectiveChannel
         FpcVersion         = $FpcVersion
         GitRepo            = $EffectiveRepoUrl
         GitRef             = $EffectiveBranch
@@ -1380,6 +1397,7 @@ $Manifest = [ordered]@{
     schemaVersion = 1
     kind          = 'compiler'
     id            = $SdkId
+    channel       = $EffectiveChannel
     fpc           = [ordered]@{
         version = $FpcVersion
     }
@@ -1436,6 +1454,7 @@ $TargetManifest = [ordered]@{
     schemaVersion = 1
     kind          = 'targetunits'
     id            = $TargetUnitsId
+    channel       = $EffectiveChannel
     fpc           = [ordered]@{
         version = $FpcVersion
     }

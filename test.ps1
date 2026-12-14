@@ -52,6 +52,13 @@ function Read-ComponentJson {
         $actualLabel = if ($kindLabels.ContainsKey($kind)) { $kindLabels[$kind] } else { "unknown kind '$kind'" }
         throw "Test failed: component.json in $Dir describes $actualLabel, expected $($kindLabels[$ExpectedKind])."
     }
+    if ($kind -in @('compiler', 'targetunits')) {
+        $chanProp = $doc.PSObject.Properties['channel']
+        $channel  = if ($null -ne $chanProp) { ([string]$chanProp.Value).Trim().ToLowerInvariant() } else { '' }
+        if ($channel -notin @('stable', 'insider')) {
+            throw "Test failed: component.json in $Dir has missing or invalid channel '$channel' (expected 'stable' or 'insider')."
+        }
+    }
     return $doc
 }
 

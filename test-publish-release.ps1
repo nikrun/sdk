@@ -54,7 +54,8 @@ function New-FakeSdkZip {
         [string]$Commit,
         [string]$Triplet,
         [string]$BuiltAtUtc,
-        [string]$GitRef = 'main'
+        [string]$GitRef = 'main',
+        [string]$Channel = 'insider'
     )
     $short   = $Commit.Substring(0, 8)
     $sdkId   = "nikrun-fpc-sdk-$FpcVersion-$short-$Triplet"
@@ -65,6 +66,7 @@ function New-FakeSdkZip {
         schemaVersion = 1
         kind          = 'compiler'
         id            = $sdkId
+        channel       = $Channel
         fpc           = [ordered]@{
             version = $FpcVersion
         }
@@ -113,7 +115,8 @@ function New-FakeTargetZip {
         [string]$Commit,
         [string]$Triplet,
         [string]$BuiltAtUtc,
-        [string]$GitRef = 'main'
+        [string]$GitRef = 'main',
+        [string]$Channel = 'insider'
     )
     $short   = $Commit.Substring(0, 8)
     $targetId = "nikrun-fpc-target-$FpcVersion-$short-$Triplet"
@@ -122,6 +125,7 @@ function New-FakeTargetZip {
         schemaVersion = 1
         kind          = 'targetunits'
         id            = $targetId
+        channel       = $Channel
         fpc           = [ordered]@{
             version = $FpcVersion
         }
@@ -332,6 +336,10 @@ try {
     Assert-Equal 2 $run1.Compilers.Count 'run 1 indexes both Compiler archives'
     Assert-Equal 2 $run1.TargetUnits.Count 'run 1 indexes both Target Units archives'
     Assert-Equal 'x86_64-linux' (Get-Entry $run1 $a1.SdkId)[0].host.triplet 'run 1 records host.triplet on Compiler entry'
+    Assert-Equal 'insider' (Get-Entry $run1 $a1.SdkId)[0].channel 'run 1 records channel on Compiler entry'
+    Assert-Equal 'insider' (Get-TargetEntry $run1 $t1.TargetId)[0].channel 'run 1 records channel on Target Units entry'
+    Assert-True ($run1.Notes.Contains('| Version | Channel | Date | Git |')) 'run 1 notes include Channel column'
+    Assert-True ($run1.Notes.Contains('| **3.3.1** | `insider` |')) 'run 1 notes render channel cell'
     Assert-Equal 'aarch64' (Get-Entry $run1 $a1.SdkId)[0].crossCpus[0] 'run 1 records crossCpus on Compiler entry'
     Assert-Equal "$($UrlPrefix)$($t1.FileName)" (Get-TargetEntry $run1 $t1.TargetId)[0].downloadUrl 'run 1 download URL names Target Units archive'
     Assert-Equal "$($UrlPrefix)$($a1.FileName)" (Get-RawField $run1 $a1.SdkId 'downloadUrl') 'run 1 download URL names the archive of the commit'
@@ -397,6 +405,7 @@ try {
   "compilers": [
     {
       "id": "nikrun-fpc-sdk-3.3.1-dddddddd-x86_64-linux",
+      "channel": "insider",
       "fpc": {
         "version": "3.3.1"
       },
@@ -438,6 +447,7 @@ try {
 "compilers": [
     {
       "id": "nikrun-fpc-sdk-3.3.1-99999999-x86_64-linux",
+      "channel": "insider",
       "fpc": {
         "version": "3.3.1"
       },
@@ -505,8 +515,9 @@ try {
         schemaVersion = 1
         kind          = 'targetunits'
         id            = $nestedId
-        fpc           = [ordered]@{ version = '3.3.1' }
-        git           = [ordered]@{ ref = 'main'; commit = (New-Commit '2'); commitShort = '22222222' }
+        channel       = 'stable'
+        fpc           = [ordered]@{ version = '3.2.4' }
+        git           = [ordered]@{ ref = 'release_3_2_4'; commit = (New-Commit '2'); commitShort = '22222222' }
         target        = [ordered]@{ os = 'win64'; cpu = 'x86_64'; triplet = 'x86_64-win64' }
         builtAtUtc    = '2026-12-12T01:00:00Z'
     }
@@ -521,6 +532,7 @@ try {
     }
     $run9 = Invoke-Publish -Name 'run9' -InputDir $in9
     Assert-Equal 1 @(Get-TargetEntry $run9 $nestedId).Count 'run 9 indexes Target Units with component.json in a top-level directory'
+    Assert-Equal 'stable' (Get-TargetEntry $run9 $nestedId)[0].channel 'run 9 preserves stable channel on Target Units'
 
     Write-Host '==> Run 10: archives with a wrong or missing kind, or an old manifest name, are rejected' -ForegroundColor Cyan
     function Test-PublishRejects {
@@ -555,6 +567,12 @@ try {
     $oldName = [ordered]@{ schemaVersion = 1; id = 'nikrun-fpc-sdk-3.3.1-44444444-x86_64-linux' }
     Test-PublishRejects -Name 'reject-old-name' -FileName 'nikrun-fpc-sdk-3.3.1-44444444-x86_64-linux.zip' -EntryName 'sdk-manifest.json' `
         -Manifest $oldName -ExpectedMessage 'component.json missing'
+    $noChannel = [ordered]@{ schemaVersion = 1; kind = 'compiler'; id = 'nikrun-fpc-sdk-3.2.4-55555555-x86_64-linux' }
+    Test-PublishRejects -Name 'reject-no-channel' -FileName 'nikrun-fpc-sdk-3.2.4-55555555-x86_64-linux.zip' -EntryName 'component.json' `
+        -Manifest $noChannel -ExpectedMessage 'has no channel'
+    $badChannel = [ordered]@{ schemaVersion = 1; kind = 'targetunits'; id = 'nikrun-fpc-target-3.2.4-66666666-x86_64-linux'; channel = 'nightly' }
+    Test-PublishRejects -Name 'reject-bad-channel' -FileName 'nikrun-fpc-target-3.2.4-66666666-x86_64-linux.zip' -EntryName 'component.json' `
+        -Manifest $badChannel -ExpectedMessage "invalid channel 'nightly'"
 
     Write-Host '==> Run 11: resolve-matrix.ps1 checks compilers and targetUnits (no fallback to old keys)' -ForegroundColor Cyan
     $resolveScript = Join-Path $PSScriptRoot 'resolve-matrix.ps1'
@@ -566,6 +584,7 @@ try {
         defaultBranch     = $commit11
         branches          = [ordered]@{
             $commit11 = [ordered]@{
+                channel          = 'stable'
                 supportedTargets = @('x86_64-linux')
             }
         }
@@ -581,11 +600,15 @@ try {
     }
     [System.IO.File]::WriteAllText($versions11, ($versions11Obj | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
     $in11   = New-InputDir 'in11'
-    $null   = New-FakeSdkZip -Dir $in11 -FpcVersion '3.3.1' -Commit $commit11 -GitRef $commit11 -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-12T02:00:00Z'
-    $null   = New-FakeTargetZip -Dir $in11 -FpcVersion '3.3.1' -Commit $commit11 -GitRef $commit11 -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-12T02:00:00Z'
+    $null   = New-FakeSdkZip -Dir $in11 -FpcVersion '3.2.4' -Commit $commit11 -GitRef $commit11 -Channel 'stable' -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-12T02:00:00Z'
+    $null   = New-FakeTargetZip -Dir $in11 -FpcVersion '3.2.4' -Commit $commit11 -GitRef $commit11 -Channel 'stable' -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-12T02:00:00Z'
     $run11  = Invoke-Publish -Name 'run11' -InputDir $in11
     $resUpToDate = & $resolveScript -Branch $commit11 -VersionsPath $versions11 -ExistingIndexPath $run11.Path -PassThru
     Assert-Equal $false $resUpToDate.HasTargets 'resolve-matrix skips target when both Compiler and Target Units are up-to-date'
+    $missingChanIndex = Join-Path $script:WorkDir 'resolve-no-channel.index.json'
+    [System.IO.File]::WriteAllText($missingChanIndex, ($run11.Raw -replace '"channel":\s*"stable",\s*', ''), [System.Text.UTF8Encoding]::new($false))
+    $resNoChan = & $resolveScript -Branch $commit11 -VersionsPath $versions11 -ExistingIndexPath $missingChanIndex -PassThru
+    Assert-Equal $true $resNoChan.HasTargets 'resolve-matrix queues build when existing index lacks matching channel'
     $oldResolveIndex = Join-Path $script:WorkDir 'resolve-old-keys.index.json'
     $oldResolveRaw   = $run11.Raw.Replace('"compilers":', '"sdks":').Replace('"targetUnits":', '"targets":')
     [System.IO.File]::WriteAllText($oldResolveIndex, $oldResolveRaw, [System.Text.UTF8Encoding]::new($false))

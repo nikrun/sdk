@@ -277,8 +277,8 @@ $indexRef = if (-not [string]::IsNullOrWhiteSpace($Repository)) {
 $invCulture = [System.Globalization.CultureInfo]::InvariantCulture
 
 $targetHeaders = @($targetColumns | ForEach-Object { ($_ -split '-', 2) -join '<br>' })
-$headerCells   = @('Version', 'Date', 'Git') + $targetHeaders
-$alignCells    = @(':---', ':---', ':---') + @($targetColumns | ForEach-Object { '---:' })
+$headerCells   = @('Version', 'Channel', 'Date', 'Git') + $targetHeaders
+$alignCells    = @(':---', ':---', ':---', ':---') + @($targetColumns | ForEach-Object { '---:' })
 
 $notesLines = @(
     "Prebuilt, zero-config Free Pascal SDK components: Compiler archives (``nikrun-fpc-sdk-*.zip``) including compiler, companion cross-compiler, binutils, precompiled ``.ppu`` units, and clean ``rtl`` & ``packages`` source trees, plus host-independent Target Units (``nikrun-fpc-target-*.zip``) for cross-compilation. Machine-readable registry with SHA-256 checksums: $indexRef. The table lists the newest Compiler build per platform; ``index.json`` also keeps Target Units and earlier builds, so compilers pinned in ``nik.lock`` stay installable."
@@ -379,7 +379,23 @@ foreach ($grp in $orderedGroups) {
         }
     }
 
-    $rowCells = @("**$ver**", $dateCell, $gitCell)
+    $channelVal = ''
+    foreach ($it in $items) {
+        $candChannel = ([string](Get-PropValue $it 'channel' '')).Trim().ToLowerInvariant()
+        if ($candChannel -in @('stable', 'insider')) {
+            $channelVal = $candChannel
+            break
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($channelVal) -and $null -ne $branchCfg) {
+        $cfgChan = ([string](Get-PropValue $branchCfg 'channel' '')).Trim().ToLowerInvariant()
+        if ($cfgChan -in @('stable', 'insider')) {
+            $channelVal = $cfgChan
+        }
+    }
+    $channelCell = if (-not [string]::IsNullOrWhiteSpace($channelVal)) { "``$channelVal``" } else { '-' }
+
+    $rowCells = @("**$ver**", $channelCell, $dateCell, $gitCell)
     foreach ($col in $targetColumns) {
         if ($byTarget.ContainsKey($col)) {
             $s      = $byTarget[$col]

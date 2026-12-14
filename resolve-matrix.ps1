@@ -200,12 +200,20 @@ $targetsToBuild         = @()
 $summaryLines           = @(
     '### Free Pascal SDK Branch Update Check'
     ''
-    '| Branch / Ref | Upstream Commit | Status | Targets Queued |'
-    '| :--- | :--- | :--- | :--- |'
+    '| Branch / Ref | Channel | Upstream Commit | Status | Targets Queued |'
+    '| :--- | :--- | :--- | :--- | :--- |'
 )
 
 foreach ($branchName in $selectedBranches) {
     $branchCfg = Get-PropValue $cfg.branches $branchName $null
+    $branchChannel = if ($null -ne $branchCfg -and -not [string]::IsNullOrWhiteSpace([string](Get-PropValue $branchCfg 'channel' ''))) {
+        ([string](Get-PropValue $branchCfg 'channel' '')).Trim().ToLowerInvariant()
+    } else {
+        'insider'
+    }
+    if ($branchChannel -notin @('stable', 'insider')) {
+        throw "Invalid channel '$branchChannel' configured for branch '$branchName' in versions.json (expected 'stable' or 'insider')."
+    }
     $branchRepo = if ($null -ne $branchCfg) { [string](Get-PropValue $branchCfg 'gitRepo' '') } else { '' }
 
     $effectiveRepoUrl = if (-not [string]::IsNullOrWhiteSpace($repoOverride)) {
@@ -265,6 +273,7 @@ foreach ($branchName in $selectedBranches) {
             $alreadyPublishedSdk = $existingSdks | Where-Object {
                 $entryGit  = Get-PropValue $_ 'git' $null
                 $entryHost = Get-PropValue $_ 'host' $null
+                (([string](Get-PropValue $_ 'channel' '')).ToLowerInvariant() -eq $branchChannel) -and
                 ([string](Get-PropValue $entryGit 'ref' '') -eq $branchName) -and
                 ([string](Get-PropValue $entryHost 'triplet' '') -eq $triplet) -and
                 (([string](Get-PropValue $entryGit 'commit' '')).ToLowerInvariant() -eq $remoteCommit)
@@ -273,6 +282,7 @@ foreach ($branchName in $selectedBranches) {
             $alreadyPublishedTarget = $existingTargets | Where-Object {
                 $entryGit    = Get-PropValue $_ 'git' $null
                 $entryTarget = Get-PropValue $_ 'target' $null
+                (([string](Get-PropValue $_ 'channel' '')).ToLowerInvariant() -eq $branchChannel) -and
                 ([string](Get-PropValue $entryGit 'ref' '') -eq $branchName) -and
                 ([string](Get-PropValue $entryTarget 'triplet' '') -eq $triplet) -and
                 (([string](Get-PropValue $entryGit 'commit' '')).ToLowerInvariant() -eq $remoteCommit)
@@ -286,6 +296,7 @@ foreach ($branchName in $selectedBranches) {
         $branchQueued++
         $targetsToBuild += [ordered]@{
             branch          = $branchName
+            channel         = $branchChannel
             artifact_branch = $safeArtifact
             repo_url        = $effectiveRepoUrl
             git_commit      = $remoteCommit
@@ -297,14 +308,14 @@ foreach ($branchName in $selectedBranches) {
     }
 
     if ($branchTotal -eq 0) {
-        $summaryLines += "| ``$branchName`` | ``$shortCommit`` | Filtered out | 0 |"
+        $summaryLines += "| ``$branchName`` | ``$branchChannel`` | ``$shortCommit`` | Filtered out | 0 |"
     } elseif ($branchQueued -eq 0) {
-        Write-Host " [SKIP] '$branchName' ($shortCommit) is already up-to-date across all $branchTotal target(s)." -ForegroundColor Green
-        $summaryLines += "| ``$branchName`` | ``$shortCommit`` | Up-to-date (skipped) | 0 / $branchTotal |"
+        Write-Host " [SKIP] '$branchName' ($branchChannel, $shortCommit) is already up-to-date across all $branchTotal target(s)." -ForegroundColor Green
+        $summaryLines += "| ``$branchName`` | ``$branchChannel`` | ``$shortCommit`` | Up-to-date (skipped) | 0 / $branchTotal |"
     } else {
         $reason = if ($onlyIfUpdated) { 'Update detected' } else { 'Rebuild requested' }
-        Write-Host " [BUILD] '$branchName' ($shortCommit): $reason -> queuing $branchQueued / $branchTotal target(s)." -ForegroundColor Cyan
-        $summaryLines += "| ``$branchName`` | ``$shortCommit`` | **$reason** | **$branchQueued / $branchTotal** |"
+        Write-Host " [BUILD] '$branchName' ($branchChannel, $shortCommit): $reason -> queuing $branchQueued / $branchTotal target(s)." -ForegroundColor Cyan
+        $summaryLines += "| ``$branchName`` | ``$branchChannel`` | ``$shortCommit`` | **$reason** | **$branchQueued / $branchTotal** |"
     }
 }
 

@@ -81,12 +81,12 @@ flowchart LR
 
 ### Supported Free Pascal Branches (`versions.json`)
 
-| Branch / Git Ref | Current FPC Version | Windows (x86_64) | Windows (aarch64) | Linux (x86_64) | Linux (aarch64) | macOS (x86_64) | macOS (aarch64) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`release_3_2_2`** | `3.2.2` | ✅ | *(via `x86_64`)* | ✅ | ✅ | ✅ | ✅ |
-| **`release_3_2_4`** | `3.2.4` | ✅ | *(via `x86_64`)* | ✅ | ✅ | ✅ | ✅ |
-| **`fixes_3_2`** | `3.2.5` *(moving)* | ✅ | *(via `x86_64`)* | ✅ | ✅ | ✅ | ✅ |
-| **`main`** | `3.3.1` *(moving)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Branch / Git Ref | Channel | Current FPC Version | Windows (x86_64) | Windows (aarch64) | Linux (x86_64) | Linux (aarch64) | macOS (x86_64) | macOS (aarch64) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`release_3_2_2`** | `stable` | `3.2.2` | ✅ | *(via `x86_64`)* | ✅ | ✅ | ✅ | ✅ |
+| **`release_3_2_4`** | `stable` | `3.2.4` | ✅ | *(via `x86_64`)* | ✅ | ✅ | ✅ | ✅ |
+| **`fixes_3_2`** | `insider` | `3.2.5` *(moving)* | ✅ | *(via `x86_64`)* | ✅ | ✅ | ✅ | ✅ |
+| **`main`** | `insider` | `3.3.1` *(moving)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ---
 
@@ -107,7 +107,7 @@ nik sdk update                   # Update installed SDK components to the newest
 
 ```text
 nikrun-fpc-sdk-<version>-<commitShortSha>-<cpu>-<os>.zip
-├── component.json             # schemaVersion: 1, kind: "compiler", id, fpc, git, host, builtAtUtc & paths
+├── component.json             # schemaVersion: 1, kind: "compiler", id, channel, fpc, git, host, builtAtUtc & paths
 ├── bin/
 │   └── <cpu>-<os>/            # fpc, ppcx64/ppca64, ppcross*, fpcmkcfg, make, ld, as, ar, windres...
 │                              # (fpc.cfg is generated here upon installation)
@@ -141,7 +141,7 @@ Target Units (`nikrun-fpc-target-*.zip`, `kind: "targetunits"`), Cross-Tools (`n
 .\build.ps1 -Branch main -VerifySourceOnly
 ```
 
-**Key Parameters:** `-Branch` (`-GitRef`), `-RepoUrl` (`-GitRepo`), `-Commit`, `-TargetOs` (`auto`, `win64`, `linux`, `darwin`), `-TargetCpu` (`auto`, `x86_64`, `aarch64`), `-SkipCrossCompiler`, `-SkipZip`, `-VerifySourceOnly`.
+**Key Parameters:** `-Branch` (`-GitRef`), `-Channel` (`stable`, `insider`), `-RepoUrl` (`-GitRepo`), `-Commit`, `-TargetOs` (`auto`, `win64`, `linux`, `darwin`), `-TargetCpu` (`auto`, `x86_64`, `aarch64`), `-SkipCrossCompiler`, `-SkipZip`, `-VerifySourceOnly`.
 
 ### 2. Smoke-Test a Compiler Archive (`test.ps1`)
 

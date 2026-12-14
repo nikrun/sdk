@@ -13,7 +13,7 @@
   - `targetunits` (**Target Units**, `~/.nikrun/sdk/targetunits/<id>/`, `nikrun-fpc-target-*.zip`) — host-independent precompiled RTL & package `.ppu` units for cross-compilation.
   - `crosstools` (**Cross-Tools**, `~/.nikrun/sdk/crosstools/<id>/`, `nikrun-cross-tools-*.zip`) — host-specific GNU Binutils (`as`, `ld`, `ar`, `strip`, `objcopy`) for a target OS.
   - `sysroot` (**Sysroot**, `~/.nikrun/sdk/sysroots/<id>/`, `nikrun-sysroot-*.zip`) — symlink-free C runtime sysroot for a target (e.g. Debian 11 / `glibc-2.31`).
-- **`index.json` Top-Level Collections:** `compilers`, `targetUnits`, `crossTools`, `sysroots` (alongside `schemaVersion`, `releaseTag`, `updatedAtUtc`).
+- **`index.json` Top-Level Collections:** `compilers` and `targetUnits` (each carrying `channel: "stable" | "insider"` from `versions.json`), `crossTools`, `sysroots` (alongside `schemaVersion`, `releaseTag`, `updatedAtUtc`).
 
 ---
 
