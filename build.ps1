@@ -1070,7 +1070,8 @@ if (-not [string]::IsNullOrWhiteSpace($gitCommitShort)) {
 }
 if ($HostOs -eq 'darwin') {
     $extraMakeArgs += "DIFF=/usr/bin/true"
-    $darwinOpts = @("-FD$($base.BinDir)")
+    $minMacOs = if ($TargetCpu -eq 'aarch64') { '11.0' } else { '10.15' }
+    $darwinOpts = @("-WM$minMacOs", "-FD$($base.BinDir)")
     if (Get-Command xcrun -ErrorAction SilentlyContinue) {
         $macSdkPath = (& xcrun --show-sdk-path 2>$null | Select-Object -First 1).Trim()
         if (-not [string]::IsNullOrWhiteSpace($macSdkPath)) {
