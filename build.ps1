@@ -14,7 +14,7 @@
     .\build.ps1
     .\build.ps1 -Branch main
     .\build.ps1 -Branch fixes_3_2
-    .\build.ps1 -RepoUrl "https://gitlab.com/freepascal.org/fpc/source.git" -Branch release_3_2_4-branch
+    .\build.ps1 -RepoUrl "https://gitlab.com/freepascal.org/fpc/source.git" -Branch release_3_2_4
 #>
 [CmdletBinding()]
 param(

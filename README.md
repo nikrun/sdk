@@ -84,7 +84,7 @@ flowchart LR
 | Branch / Git Ref | Current FPC Version | Windows (x86_64) | Windows (aarch64) | Linux (x86_64) | Linux (aarch64) | macOS (x86_64) | macOS (aarch64) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **`release_3_2_2`** | `3.2.2` | ✅ | *(via `x86_64`)* | ✅ | ✅ | ✅ | ✅ |
-| **`release_3_2_4-branch`** | `3.2.4` | ✅ | *(via `x86_64`)* | ✅ | ✅ | ✅ | ✅ |
+| **`release_3_2_4`** | `3.2.4` | ✅ | *(via `x86_64`)* | ✅ | ✅ | ✅ | ✅ |
 | **`fixes_3_2`** | `3.2.5` *(moving)* | ✅ | *(via `x86_64`)* | ✅ | ✅ | ✅ | ✅ |
 | **`main`** | `3.3.1` *(moving)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
@@ -130,7 +130,7 @@ Target Units (`nikrun-fpc-target-*.zip`, `kind: "targetunits"`), Cross-Tools (`n
 ### 1. Build Compiler & Target Units Archives (`build.ps1`)
 
 ```powershell
-# Build the default branch from versions.json (release_3_2_4-branch)
+# Build the default branch/ref from versions.json (release_3_2_4)
 .\build.ps1
 
 # Build the Free Pascal development trunk (main) or 3.2 maintenance branch
