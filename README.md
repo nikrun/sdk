@@ -25,7 +25,7 @@ This repository contains the build pipeline, branch and bootstrap configuration 
 
 ## Overview
 
-The Nikrun **SDK** is composed of four modular **SDK component** kinds, each carrying a uniform `component.json` manifest (`schemaVersion: 1`) and installing cleanly under `~/.nikrun/sdk/`:
+The Nikrun **SDK** is composed of five modular **SDK component** kinds, each carrying a uniform `component.json` manifest (`schemaVersion: 1`) and installing cleanly under `~/.nikrun/sdk/`:
 
 | Kind (`component.json`) | Label | Archive Pattern | Installed Under | Contents |
 | :--- | :--- | :--- | :--- | :--- |
@@ -33,11 +33,12 @@ The Nikrun **SDK** is composed of four modular **SDK component** kinds, each car
 | `targetunits` | **Target Units** | `nikrun-fpc-target-<ver>-<sha>-<target>.zip` | `~/.nikrun/sdk/targetunits/<id>/` | Host-independent precompiled RTL and standard package `.ppu` units for cross-compilation targets. |
 | `crosstools` | **Cross-Tools** | `nikrun-cross-tools-linux-<ver>-<host>.zip` | `~/.nikrun/sdk/crosstools/<id>/` | Host-specific GNU Binutils (`as`, `ld`, `ar`, `strip`, `objcopy`) targeting `x86_64-linux` and `aarch64-linux`. |
 | `sysroot` | **Sysroot** | `nikrun-sysroot-<baseline>-<target>.zip` | `~/.nikrun/sdk/sysroots/<id>/` | Symlink-free Linux C runtime sysroot (Debian 11 / `glibc-2.31` baseline) for cross-linking. |
+| `docs` | **Documentation** | `nikrun-fpc-docs-<ver>-<sha>.zip` | `~/.nikrun/sdk/docs/<id>/` | Platform-independent Free Pascal documentation (`xml/`, `examples/`, `tex/`, `syntax/`, `ObjectPascal.ebnf`) for offline reference and code intelligence. |
 
 - **Branch & Git-URL Driven:** Builds directly from upstream Free Pascal Git branches/refs. The exact compiler version (`fpc.version`) is extracted automatically from `compiler/version.pas`, recording both the 8-character commit short SHA (in the archive filename/`id` and `git.commitShort`) and the full 40-character commit SHA (`git.commit` in `component.json`).
 - **100% Portable User-Scope Layout:** No hardcoded machine paths. An isolated per-compiler `fpc.cfg` is generated automatically upon installation into `~/.nikrun/sdk/compilers/<id>`.
 - **Bundled RTL & Packages Sources:** Every Compiler archive includes clean `.pas`, `.pp`, and `.inc` source files of the Free Pascal Runtime Library (`source/rtl`) and standard `source/packages` required by the built-in Language Server (`nik lsp`) for instant navigation and code intelligence.
-- **Automated Nightly Updates:** A scheduled GitHub Actions workflow checks all branches configured in [`versions.json`](./versions.json) nightly against the commit SHAs published in `index.json` (`compilers` and `targetUnits`) and rebuilds only the branches that received upstream commits.
+- **Automated Nightly Updates:** A scheduled GitHub Actions workflow checks all branches configured in [`versions.json`](./versions.json) nightly against the commit SHAs published in `index.json` (`compilers`, `targetUnits`, and `docs`) and rebuilds only the branches that received upstream commits.
 - **Pinnable Builds:** A rebuild does not replace previous builds. `index.json` keeps the newest 10 builds per Free Pascal version and triplet (`publish-release.ps1 -KeepBuilds`), each with its own archive per commit, so a compiler pinned in `nik.lock` stays installable after later rebuilds. `nik` installs the newest build unless `nik.lock` pins one.
 
 ### How Nikrun SDKs Compare
@@ -49,7 +50,7 @@ The Nikrun **SDK** is composed of four modular **SDK component** kinds, each car
 | **Multi-Version & Nightly Trunk** | Infrequent static releases (`3.2.2` is from 2021); parallel installs collide in `PATH` and `fpc.cfg`; no prebuilt `main` (`3.3.1`) or `fixes_3_2`. | **Side-by-side versions + nightly builds:** Prebuilt archives for stable (`3.2.2`, `3.2.4`), maintenance (`fixes_3_2` / `3.2.5`), and trunk (`main` / `3.3.1`). |
 | **Native 64-Bit & Cross-Compilation** | No official download for **Windows ARM64 (`aarch64-win64`)**; manual cross-compiler and binutils/sysroot assembly required for cross-builds. | Native 64-bit `ppcx64` / `ppca64` compilers everywhere (including **native `aarch64-win64`**) plus companion `ppcross*`, **Target Units**, **Cross-Tools**, and **Sysroot** components. |
 | **Bundled RTL & Package Sources** | Binary installers and source archives are often separate downloads or placed in OS-dependent directories. | **IDE & LSP ready:** Every Compiler archive includes clean `.pas`, `.pp`, and `.inc` sources under `source/rtl` and `source/packages`. |
-| **CLI, CI/CD & Integrity** | Designed around manual downloads and interactive setup wizards. | Uniform `component.json` + `index.json` (`compilers`, `targetUnits`, `crossTools`, `sysroots`) with SHA-256 checksums for unattended `nik sdk install`. |
+| **CLI, CI/CD & Integrity** | Designed around manual downloads and interactive setup wizards. | Uniform `component.json` + `index.json` (`compilers`, `targetUnits`, `crossTools`, `sysroots`, `docs`) with SHA-256 checksums for unattended `nik sdk install`. |
 
 ---
 
@@ -119,7 +120,7 @@ nikrun-fpc-sdk-<version>-<commitShortSha>-<cpu>-<os>.zip
 └── licenses/                  # Upstream FPC (GPLv2+, COPYING.FPC), binutils (GPLv3) & notice files
 ```
 
-Target Units (`nikrun-fpc-target-*.zip`, `kind: "targetunits"`), Cross-Tools (`nikrun-cross-tools-*.zip`, `kind: "crosstools"`), and Sysroot (`nikrun-sysroot-*.zip`, `kind: "sysroot"`) archives follow the same pattern with `component.json` at the archive root alongside `units/`, `bin/`, or `sysroot/` and `licenses/`.
+Target Units (`nikrun-fpc-target-*.zip`, `kind: "targetunits"`), Cross-Tools (`nikrun-cross-tools-*.zip`, `kind: "crosstools"`), Sysroot (`nikrun-sysroot-*.zip`, `kind: "sysroot"`), and Documentation (`nikrun-fpc-docs-*.zip`, `kind: "docs"`) archives follow the same pattern with `component.json` at the archive root alongside `units/`, `bin/`, `sysroot/`, or `xml/`/`examples/`/`tex/`/`syntax/`/`ObjectPascal.ebnf` and `licenses/`.
 
 > **Note on `ppc*` vs. `fpc`:** In Free Pascal, `ppcx64` / `ppca64` (*Portable Pascal Compiler*) is the actual CPU-specific compiler backend, whereas `fpc` (`compiler/utils/fpc.pp`) is a thin upstream CLI wrapper that selects a `ppc*` binary and forwards flags. Both paths are recorded in `component.json` (`paths.ppc`, `paths.fpc`, and `paths.crossCompilers`): `nik` invokes `ppc*` / `ppcross*` directly to avoid an extra wrapper hop and global `PATH` side effects, while `fpc` remains included for compatibility with external scripts and Makefiles.
 
@@ -154,7 +155,21 @@ Target Units (`nikrun-fpc-target-*.zip`, `kind: "targetunits"`), Cross-Tools (`n
 .\test.ps1 -SdkPath "$env:USERPROFILE\.nikrun\sdk\compilers\nikrun-fpc-sdk-3.2.4-66940ee6-x86_64-win64"
 ```
 
-### 3. Cross-Tools, Sysroots & Release Automation Scripts
+### 3. Build & Verify Documentation Archives (`build-docs.ps1`, `test-docs.ps1`)
+
+```powershell
+# Build Documentation archive for the default branch or main
+.\build-docs.ps1
+.\build-docs.ps1 -Branch main
+
+# Validate documentation repository and FPC version resolution without packaging
+.\build-docs.ps1 -Branch main -VerifySourceOnly
+
+# Extract and verify the most recently built Documentation archive
+.\test-docs.ps1
+```
+
+### 4. Cross-Tools, Sysroots & Release Automation Scripts
 
 ```powershell
 # Check upstream Git commits against versions.json and preview the filtered build matrix
@@ -180,4 +195,4 @@ Copyright (c) 2026 The Nikrun Contributors.
 
 Pipeline scripts and configuration in this repository are licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`) — see [LICENSE](./LICENSE).
 
-> **Note on Bundled Upstream Toolchains:** Built Free Pascal compiler binaries, runtime libraries, binutils, sysroot C runtime libraries, and bundled source files inside generated SDK component archives remain under their respective upstream [Free Pascal licenses](https://www.freepascal.org/faq.html#general-license) and GNU / LLVM / Debian package licenses (GPLv2+ for the compiler; modified LGPL with static linking exception for the RTL and packages; GPLv3 / Apache-2.0 with LLVM Exception for bundled platform binutils; LGPL-2.1+ / GPL-3.0-with-GCC-exception for Linux sysroot runtime files). Compiling your own applications with Nikrun SDKs imposes no licensing restrictions on your code.
+> **Note on Bundled Upstream Toolchains:** Built Free Pascal compiler binaries, runtime libraries, documentation, binutils, sysroot C runtime libraries, and bundled source files inside generated SDK component archives remain under their respective upstream [Free Pascal licenses](https://www.freepascal.org/faq.html#general-license) and GNU / LLVM / Debian package licenses (GPLv2+ for the compiler; modified LGPL with static linking exception for the RTL and packages; LGPL-2.0-or-later / GPL-2.0 for bundled Free Pascal documentation; GPLv3 / Apache-2.0 with LLVM Exception for bundled platform binutils; LGPL-2.1+ / GPL-3.0-with-GCC-exception for Linux sysroot runtime files). Compiling your own applications with Nikrun SDKs imposes no licensing restrictions on your code.

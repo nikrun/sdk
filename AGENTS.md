@@ -13,13 +13,14 @@
   - `targetunits` (**Target Units**, `~/.nikrun/sdk/targetunits/<id>/`, `nikrun-fpc-target-*.zip`) — host-independent precompiled RTL & package `.ppu` units for cross-compilation.
   - `crosstools` (**Cross-Tools**, `~/.nikrun/sdk/crosstools/<id>/`, `nikrun-cross-tools-*.zip`) — host-specific GNU Binutils (`as`, `ld`, `ar`, `strip`, `objcopy`) for a target OS.
   - `sysroot` (**Sysroot**, `~/.nikrun/sdk/sysroots/<id>/`, `nikrun-sysroot-*.zip`) — symlink-free C runtime sysroot for a target (e.g. Debian 11 / `glibc-2.31`).
-- **`index.json` Top-Level Collections:** `compilers` and `targetUnits` (each carrying `channel: "stable" | "insider"` from `versions.json`), `crossTools`, `sysroots` (alongside `schemaVersion`, `releaseTag`, `updatedAtUtc`).
+  - `docs` (**Documentation**, `~/.nikrun/sdk/docs/<id>/`, `nikrun-fpc-docs-*.zip`) — platform-independent Free Pascal documentation (`xml/`, `examples/`, `tex/`, `syntax/`, `ObjectPascal.ebnf`).
+- **`index.json` Top-Level Collections:** `compilers`, `targetUnits`, and `docs` (each carrying `channel: "stable" | "insider"` from `versions.json`), `crossTools`, `sysroots` (alongside `schemaVersion`, `releaseTag`, `updatedAtUtc`).
 
 ---
 
 ## Core Engineering Rules
 
-- **Terminology:** Follow the binding rules in `../AGENTS.md` and `../internal-notes/messaging.md` when present locally. In short: **Nikrun** (prose, no backticks) = the ecosystem, **`nik`** (lowercase, backticks) = the CLI binary, **Free Pascal** (always with a space). Use the component labels **Compiler**, **Target Units**, **Cross-Tools**, and **Sysroot** (never `Host SDK`, `Target Units Pack`, `Cross-Tools Pack`, `Target Sysroot Pack`, or `pack`). Keep technical identifiers (`~/.nikrun`, `NIKRUN_HOME`, `nik.yaml`, `nik.lock`, `nikrun.vscode`) in exact lowercase.
+- **Terminology:** Follow the binding rules in `../AGENTS.md` and `../internal-notes/messaging.md` when present locally. In short: **Nikrun** (prose, no backticks) = the ecosystem, **`nik`** (lowercase, backticks) = the CLI binary, **Free Pascal** (always with a space). Use the component labels **Compiler**, **Target Units**, **Cross-Tools**, **Sysroot**, and **Documentation** (never `Host SDK`, `Target Units Pack`, `Cross-Tools Pack`, `Target Sysroot Pack`, or `pack`). Keep technical identifiers (`~/.nikrun`, `NIKRUN_HOME`, `nik.yaml`, `nik.lock`, `nikrun.vscode`) in exact lowercase.
 - **Clean-Room Supply Chain:** Bootstrap strictly from official Free Pascal releases/sources, GNU Binutils tarballs (SHA-512 verified), and Debian mirror packages (SHA-256 verified) configured in `versions.json`; never depend on unverified third-party binaries.
 - **Pre-Production Schema Policy:** Nikrun is not yet in production use. Do not add backwards-compatibility fallbacks or dual-format support for retired manifest filenames, `kind` strings, or `index.json` keys; update `nikrun/sdk` and `nikrun/cli` (`src/nik.sdk/`) cleanly in lockstep.
 - **Cross-Platform Parity:** Support `win64`, `linux`, and `darwin` (`x86_64` and `aarch64`) cleanly in PowerShell (`pwsh` 7+ on Linux/macOS and Windows PowerShell 5.1 / `pwsh` on Windows) and POSIX/Bash scripts (`scripts/*.sh`).
@@ -33,6 +34,10 @@ Run commands from the repository root (`pwsh` / Windows PowerShell):
 ```powershell
 # Validate upstream Git source & extracted compiler/version.pas metadata without compiling
 .\build.ps1 -Branch main -VerifySourceOnly
+
+# Build & smoke-test a Documentation archive
+.\build-docs.ps1 -Branch main
+.\test-docs.ps1
 
 # Preview CI branch/target build matrix
 .\resolve-matrix.ps1 -Branch main,fixes_3_2 -TargetFilter x86_64-win64 -ForceRebuild

@@ -149,6 +149,7 @@ if ([string]::IsNullOrWhiteSpace($selectedRaw) -or $selectedRaw.ToLowerInvariant
 # Load existing index.json when incremental update check is active
 $existingSdks    = @()
 $existingTargets = @()
+$existingDocs    = @()
 if ($onlyIfUpdated) {
     $tempDownloadedIndex = $null
     $indexToRead         = $ExistingIndexPath
@@ -173,7 +174,8 @@ if ($onlyIfUpdated) {
                 $existingIdx     = Get-Content -Path $indexToRead -Raw | ConvertFrom-Json
                 $existingSdks    = @(Get-PropValue $existingIdx 'compilers' @())
                 $existingTargets = @(Get-PropValue $existingIdx 'targetUnits' @())
-                Write-Host "Loaded $($existingSdks.Count) published Compiler entry/entries and $($existingTargets.Count) Target Units entry/entries for update comparison." -ForegroundColor Cyan
+                $existingDocs    = @(Get-PropValue $existingIdx 'docs' @())
+                Write-Host "Loaded $($existingSdks.Count) published Compiler entry/entries, $($existingTargets.Count) Target Units entry/entries, and $($existingDocs.Count) Documentation entry/entries for update comparison." -ForegroundColor Cyan
             } catch {
                 Write-Warning "Could not parse existing index.json; treating all branches as needing build."
             }
@@ -188,6 +190,7 @@ if ($onlyIfUpdated) {
 }
 
 $defaultTargets  = @($cfg.targetRunners.PSObject.Properties.Name)
+$defaultDocsRepo = ([string](Get-PropValue $cfg 'defaultDocsRepository' '')).Trim()
 $hasTargetFilter = (-not [string]::IsNullOrWhiteSpace($targetFilterClean)) -and ($targetFilterClean.ToLowerInvariant() -ne 'all')
 $filterTokens    = @(
     if ($hasTargetFilter) {
@@ -197,10 +200,18 @@ $filterTokens    = @(
 
 $matchedCandidatesCount = 0
 $targetsToBuild         = @()
+$docsToBuild            = @()
 $summaryLines           = @(
     '### Free Pascal SDK Branch Update Check'
     ''
     '| Branch / Ref | Channel | Upstream Commit | Status | Targets Queued |'
+    '| :--- | :--- | :--- | :--- | :--- |'
+)
+$docsSummaryLines       = @(
+    ''
+    '### Free Pascal Documentation Update Check'
+    ''
+    '| Branch / Ref | Channel | Docs Ref | Docs Commit | Status |'
     '| :--- | :--- | :--- | :--- | :--- |'
 )
 
@@ -317,12 +328,58 @@ foreach ($branchName in $selectedBranches) {
         Write-Host " [BUILD] '$branchName' ($branchChannel, $shortCommit): $reason -> queuing $branchQueued / $branchTotal target(s)." -ForegroundColor Cyan
         $summaryLines += "| ``$branchName`` | ``$branchChannel`` | ``$shortCommit`` | **$reason** | **$branchQueued / $branchTotal** |"
     }
+
+    $branchDocsRepo = if ($null -ne $branchCfg) { ([string](Get-PropValue $branchCfg 'docsRepo' '')).Trim() } else { '' }
+    $effectiveDocsRepoUrl = if (-not [string]::IsNullOrWhiteSpace($branchDocsRepo)) { $branchDocsRepo } else { $defaultDocsRepo }
+    if (($branchTotal -gt 0) -and (-not [string]::IsNullOrWhiteSpace($effectiveDocsRepoUrl))) {
+        $cfgDocsRef = if ($null -ne $branchCfg) { ([string](Get-PropValue $branchCfg 'docsRef' '')).Trim() } else { '' }
+        $effectiveDocsRef = if (-not [string]::IsNullOrWhiteSpace($cfgDocsRef)) { $cfgDocsRef } else { $branchName }
+        $remoteDocsCommit = Resolve-RemoteBranchCommit -RemoteRepoUrl $effectiveDocsRepoUrl -RefName $effectiveDocsRef
+        $shortDocsCommit  = $remoteDocsCommit.Substring(0, 8)
+
+        $docsUpToDate = $false
+        if ($onlyIfUpdated) {
+            $alreadyPublishedDocs = $existingDocs | Where-Object {
+                $entryFpc = Get-PropValue $_ 'fpc' $null
+                $entryGit = Get-PropValue $_ 'git' $null
+                (([string](Get-PropValue $_ 'channel' '')).ToLowerInvariant() -eq $branchChannel) -and
+                ([string](Get-PropValue $entryFpc 'ref' '') -eq $branchName) -and
+                ([string](Get-PropValue $entryGit 'ref' '') -eq $effectiveDocsRef) -and
+                (([string](Get-PropValue $entryGit 'commit' '')).ToLowerInvariant() -eq $remoteDocsCommit)
+            } | Select-Object -First 1
+            if ($null -ne $alreadyPublishedDocs) {
+                $docsUpToDate = $true
+            }
+        }
+
+        if ($docsUpToDate) {
+            Write-Host " [SKIP] Documentation '$branchName' ($branchChannel, $effectiveDocsRef @ $shortDocsCommit) is already up-to-date." -ForegroundColor Green
+            $docsSummaryLines += "| ``$branchName`` | ``$branchChannel`` | ``$effectiveDocsRef`` | ``$shortDocsCommit`` | Up-to-date (skipped) |"
+        } else {
+            $docsReason = if ($onlyIfUpdated) { 'Update detected' } else { 'Rebuild requested' }
+            Write-Host " [BUILD] Documentation '$branchName' ($branchChannel, $effectiveDocsRef @ $shortDocsCommit): $docsReason -> queued." -ForegroundColor Cyan
+            $docsSummaryLines += "| ``$branchName`` | ``$branchChannel`` | ``$effectiveDocsRef`` | ``$shortDocsCommit`` | **$docsReason** |"
+            $docsToBuild += [ordered]@{
+                branch            = $branchName
+                channel           = $branchChannel
+                artifact_branch   = $safeArtifact
+                source_repo_url   = $effectiveRepoUrl
+                docs_repo_url     = $effectiveDocsRepoUrl
+                docs_ref          = $effectiveDocsRef
+                docs_commit       = $remoteDocsCommit
+                docs_short_commit = $shortDocsCommit
+            }
+        }
+    }
 }
 
 if ($matchedCandidatesCount -eq 0) {
     throw "No matrix targets matched branch='$selectedRaw' and target_filter='$targetFilterClean'."
 }
 
+if ($docsSummaryLines.Count -gt 5) {
+    $summaryLines += $docsSummaryLines
+}
 $summaryMarkdown = ($summaryLines -join "`n") + "`n"
 if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
     [System.IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $summaryMarkdown, [System.Text.UTF8Encoding]::new($false))
@@ -330,6 +387,8 @@ if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
 
 $hasTargets = ($targetsToBuild.Count -gt 0)
 $json       = @{ include = @($targetsToBuild) } | ConvertTo-Json -Compress -Depth 4
+$hasDocs    = ($docsToBuild.Count -gt 0)
+$docsJson   = @{ include = @($docsToBuild) } | ConvertTo-Json -Compress -Depth 4
 
 $linuxTargetsSeen    = @{}
 $linuxBinutilsList   = @()
@@ -354,6 +413,9 @@ $linuxBinutilsShaFull = ([string](Get-PropValue $linuxBinutilsCfg 'sha512' '')).
 $linuxBinutilsShaShort = if ($linuxBinutilsShaFull.Length -ge 12) { $linuxBinutilsShaFull.Substring(0, 12) } else { $linuxBinutilsShaFull }
 
 Write-Host "Matrix ($($targetsToBuild.Count) target(s)): $json"
+if ($hasDocs) {
+    Write-Host "Docs Matrix ($($docsToBuild.Count) branch(es)): $docsJson"
+}
 if ($hasLinuxTargets) {
     Write-Host "Linux Binutils Matrix ($($linuxBinutilsList.Count) arch(es)): $linuxBinutilsMatrix"
 }
@@ -362,6 +424,8 @@ if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_OUTPUT)) {
     $outputText = @(
         "has_targets=$($hasTargets.ToString().ToLowerInvariant())"
         "matrix=$json"
+        "has_docs=$($hasDocs.ToString().ToLowerInvariant())"
+        "docs_matrix=$docsJson"
         "has_linux_targets=$($hasLinuxTargets.ToString().ToLowerInvariant())"
         "linux_binutils_matrix=$linuxBinutilsMatrix"
         "linux_binutils_version=$linuxBinutilsVersion"
@@ -375,6 +439,9 @@ if ($PassThru) {
         HasTargets             = $hasTargets
         TargetsCount           = $targetsToBuild.Count
         MatrixJson             = $json
+        HasDocs                = $hasDocs
+        DocsCount              = $docsToBuild.Count
+        DocsMatrixJson         = $docsJson
         HasLinuxTargets        = $hasLinuxTargets
         LinuxBinutilsMatrix    = $linuxBinutilsMatrix
         LinuxBinutilsVersion   = $linuxBinutilsVersion

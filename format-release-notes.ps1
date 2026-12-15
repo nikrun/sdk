@@ -30,6 +30,10 @@ param(
     [object[]]$Sysroots = @(),
 
     [Parameter()]
+    [AllowEmptyCollection()]
+    [object[]]$Docs = @(),
+
+    [Parameter()]
     [string]$Repository = '',
 
     [Parameter()]
@@ -134,6 +138,7 @@ function Format-RepoWebLink {
 $sdkEntries = @($Compilers)
 $crossToolsEntries = @($CrossTools)
 $sysrootEntries = @($Sysroots)
+$docsEntries = @($Docs)
 $effectiveReleaseTag = $ReleaseTag
 
 if (-not [string]::IsNullOrWhiteSpace($IndexPath)) {
@@ -149,6 +154,9 @@ if (-not [string]::IsNullOrWhiteSpace($IndexPath)) {
     }
     if ($sysrootEntries.Count -eq 0) {
         $sysrootEntries = @(Get-PropValue $indexDoc 'sysroots' @())
+    }
+    if ($docsEntries.Count -eq 0) {
+        $docsEntries = @(Get-PropValue $indexDoc 'docs' @())
     }
     if ([string]::IsNullOrWhiteSpace($effectiveReleaseTag)) {
         $effectiveReleaseTag = [string](Get-PropValue $indexDoc 'releaseTag' '')
@@ -281,7 +289,7 @@ $headerCells   = @('Version', 'Channel', 'Date', 'Git') + $targetHeaders
 $alignCells    = @(':---', ':---', ':---', ':---') + @($targetColumns | ForEach-Object { '---:' })
 
 $notesLines = @(
-    "Prebuilt, zero-config Free Pascal SDK components: Compiler archives (``nikrun-fpc-sdk-*.zip``) including compiler, companion cross-compiler, binutils, precompiled ``.ppu`` units, and clean ``rtl`` & ``packages`` source trees, plus host-independent Target Units (``nikrun-fpc-target-*.zip``) for cross-compilation. Machine-readable registry with SHA-256 checksums: $indexRef. The table lists the newest Compiler build per platform; ``index.json`` also keeps Target Units and earlier builds, so compilers pinned in ``nik.lock`` stay installable."
+    "Prebuilt, zero-config Free Pascal SDK components: Compiler archives (``nikrun-fpc-sdk-*.zip``) including compiler, companion cross-compiler, binutils, precompiled ``.ppu`` units, and clean ``rtl`` & ``packages`` source trees, host-independent Target Units (``nikrun-fpc-target-*.zip``) for cross-compilation, and Documentation archives (``nikrun-fpc-docs-*.zip``). Machine-readable registry with SHA-256 checksums: $indexRef. The table lists the newest Compiler build per platform; ``index.json`` also keeps Target Units, Documentation, and earlier builds, so compilers pinned in ``nik.lock`` stay installable."
     ''
     "| $($headerCells -join ' | ') |"
     "| $($alignCells -join ' | ') |"
@@ -418,6 +426,10 @@ foreach ($grp in $orderedGroups) {
 if ($crossToolsEntries.Count -gt 0 -or $sysrootEntries.Count -gt 0) {
     $notesLines += ''
     $notesLines += "Cross-compilation components indexed: **$($crossToolsEntries.Count)** Cross-Tools, **$($sysrootEntries.Count)** Sysroot(s)."
+}
+if ($docsEntries.Count -gt 0) {
+    $notesLines += ''
+    $notesLines += "Documentation components indexed: **$($docsEntries.Count)** Documentation archive(s)."
 }
 
 $markdown = ($notesLines -join "`n") + "`n"

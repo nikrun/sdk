@@ -4,8 +4,8 @@
 
 .DESCRIPTION
     Merges newly built SDK component archives (Compiler nikrun-fpc-sdk-*.zip, Target Units nikrun-fpc-target-*.zip,
-    Cross-Tools nikrun-cross-tools-*.zip, Sysroot nikrun-sysroot-*.zip), reading component.json directly from each
-    ZIP and dispatching on its 'kind' (compiler | targetunits | crosstools | sysroot), with an existing index.json from GitHub Releases (or -ExistingIndexPath), writes the updated
+    Cross-Tools nikrun-cross-tools-*.zip, Sysroot nikrun-sysroot-*.zip, Documentation nikrun-fpc-docs-*.zip), reading component.json directly from each
+    ZIP and dispatching on its 'kind' (compiler | targetunits | crosstools | sysroot | docs), with an existing index.json from GitHub Releases (or -ExistingIndexPath), writes the updated
     index.json and Markdown release notes (via format-release-notes.ps1), uploads assets via 'gh',
     and removes the assets of pruned builds. Use -DryRun to test index and release-notes generation locally
     without modifying GitHub Releases.
@@ -147,6 +147,7 @@ $ComponentKindLabels = [ordered]@{
     targetunits = 'Target Units'
     crosstools  = 'Cross-Tools'
     sysroot     = 'Sysroot'
+    docs        = 'Documentation'
 }
 
 # Archive file name prefix -> component kind it must contain (names are unchanged; the kind decides)
@@ -155,6 +156,7 @@ $ComponentArchivePatterns = [ordered]@{
     'nikrun-fpc-target-*.zip'  = 'targetunits'
     'nikrun-cross-tools-*.zip' = 'crosstools'
     'nikrun-sysroot-*.zip'     = 'sysroot'
+    'nikrun-fpc-docs-*.zip'    = 'docs'
 }
 
 # Reads component.json from the archive root (or from its single top-level directory).
@@ -211,7 +213,7 @@ function Read-ZipComponentJson {
     if (-not $ComponentKindLabels.Contains($kind)) {
         throw "component.json in $zipName has unknown kind '$kind' (expected one of: $($ComponentKindLabels.Keys -join ', '))."
     }
-    if ($kind -in @('compiler', 'targetunits')) {
+    if ($kind -in @('compiler', 'targetunits', 'docs')) {
         $channel = ([string](Get-PropValue $manifest 'channel' '')).Trim().ToLowerInvariant()
         if ([string]::IsNullOrWhiteSpace($channel)) {
             throw "component.json in $zipName has no channel (expected 'stable' or 'insider')."
@@ -228,8 +230,8 @@ function Prune-BuildGroupMap {
         [Parameter(Mandatory = $true)]
         [AllowEmptyCollection()]
         [System.Collections.IDictionary]$Map,
-        [Parameter(Mandatory = $true)]
-        [string]$PlatformKey,
+        [Parameter()]
+        [string]$PlatformKey = '',
         [Parameter(Mandatory = $true)]
         [int]$KeepCount,
         [Parameter(Mandatory = $true)]
@@ -238,13 +240,18 @@ function Prune-BuildGroupMap {
     )
     $groups = [ordered]@{}
     foreach ($candidate in $Map.Values) {
-        $platObj = $candidate[$PlatformKey]
-        $groupKey = ('{0}|{1}' -f $candidate.fpc.version, $platObj.triplet).ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($PlatformKey)) {
+            $groupKey = ([string]$candidate.fpc.version).ToLowerInvariant()
+        } else {
+            $platObj = $candidate[$PlatformKey]
+            $groupKey = ('{0}|{1}' -f $candidate.fpc.version, $platObj.triplet).ToLowerInvariant()
+        }
         if (-not $groups.Contains($groupKey)) {
             $groups[$groupKey] = [System.Collections.Generic.List[object]]::new()
         }
         $groups[$groupKey].Add($candidate)
     }
+    $groupScope = if ([string]::IsNullOrWhiteSpace($PlatformKey)) { 'version' } else { "version and $PlatformKey" }
     foreach ($groupKey in $groups.Keys) {
         $newestFirst = @(
             $groups[$groupKey] | Sort-Object `
@@ -253,7 +260,7 @@ function Prune-BuildGroupMap {
         )
         for ($i = $KeepCount; $i -lt $newestFirst.Count; $i++) {
             $pruned = $newestFirst[$i]
-            Write-Host " [-] Pruned $($pruned.id) (built $($pruned.builtAtUtc); keeping $KeepCount per version and $PlatformKey)" -ForegroundColor DarkGray
+            Write-Host " [-] Pruned $($pruned.id) (built $($pruned.builtAtUtc); keeping $KeepCount per $groupScope)" -ForegroundColor DarkGray
             if (-not [string]::IsNullOrWhiteSpace($pruned.fileName)) {
                 $SupersededList.Add($pruned.fileName)
             }
@@ -272,6 +279,7 @@ $componentArchives = @{
     targetunits = [System.Collections.Generic.List[object]]::new()
     crosstools  = [System.Collections.Generic.List[object]]::new()
     sysroot     = [System.Collections.Generic.List[object]]::new()
+    docs        = [System.Collections.Generic.List[object]]::new()
 }
 if ((-not $RefreshNotesOnly.IsPresent) -and (Test-Path $InputDir)) {
     foreach ($pattern in $ComponentArchivePatterns.Keys) {
@@ -290,16 +298,17 @@ $compilerArchives    = @($componentArchives['compiler'])
 $targetUnitsArchives = @($componentArchives['targetunits'])
 $crossToolsArchives  = @($componentArchives['crosstools'])
 $sysrootArchives     = @($componentArchives['sysroot'])
+$docsArchives        = @($componentArchives['docs'])
 
-if ((-not $RefreshNotesOnly.IsPresent) -and ($compilerArchives.Count -eq 0) -and ($targetUnitsArchives.Count -eq 0) -and ($crossToolsArchives.Count -eq 0) -and ($sysrootArchives.Count -eq 0)) {
-    throw "No Compiler, Target Units, Cross-Tools or Sysroot archives were found in '$InputDir' to publish."
+if ((-not $RefreshNotesOnly.IsPresent) -and ($compilerArchives.Count -eq 0) -and ($targetUnitsArchives.Count -eq 0) -and ($crossToolsArchives.Count -eq 0) -and ($sysrootArchives.Count -eq 0) -and ($docsArchives.Count -eq 0)) {
+    throw "No Compiler, Target Units, Cross-Tools, Sysroot or Documentation archives were found in '$InputDir' to publish."
 }
 
 $repoDisplay = if (-not [string]::IsNullOrWhiteSpace($Repository)) { $Repository } else { 'local' }
 if ($RefreshNotesOnly.IsPresent) {
     Write-Host "==> Refreshing release notes for '$ReleaseTag' ($repoDisplay) from existing index.json..." -ForegroundColor Cyan
 } else {
-    Write-Host "==> Preparing release '$ReleaseTag' ($repoDisplay) with $($compilerArchives.Count) Compiler(s), $($targetUnitsArchives.Count) Target Units, $($crossToolsArchives.Count) Cross-Tools, $($sysrootArchives.Count) Sysroot(s)..." -ForegroundColor Cyan
+    Write-Host "==> Preparing release '$ReleaseTag' ($repoDisplay) with $($compilerArchives.Count) Compiler(s), $($targetUnitsArchives.Count) Target Units, $($crossToolsArchives.Count) Cross-Tools, $($sysrootArchives.Count) Sysroot(s), $($docsArchives.Count) Documentation..." -ForegroundColor Cyan
 }
 
 # Load existing index.json from local file or GitHub Release so partial branch/target runs merge cleanly
@@ -307,6 +316,7 @@ $sdkMap              = [ordered]@{}
 $targetMap           = [ordered]@{}
 $crossToolsMap       = [ordered]@{}
 $sysrootMap          = [ordered]@{}
+$docsMap             = [ordered]@{}
 $tempDownloadedIndex = $null
 $indexSourcePath     = $ExistingIndexPath
 
@@ -450,7 +460,30 @@ try {
                     downloadUrl   = [string](Get-PropValue $entry 'downloadUrl' '')
                 }
             }
-            Write-Host "    Loaded $($sdkMap.Count) Compiler(s), $($targetMap.Count) Target Units, $($crossToolsMap.Count) Cross-Tools, $($sysrootMap.Count) Sysroot(s) from '$ReleaseTag'." -ForegroundColor Gray
+            foreach ($entry in @(Get-PropValue $existingIdx 'docs' @())) {
+                $fpcObj      = Get-PropValue $entry 'fpc' $null
+                $gitObj      = Get-PropValue $entry 'git' $null
+                $entryDocsId = [string](Get-PropValue $entry 'id' '')
+                if ([string]::IsNullOrWhiteSpace($entryDocsId)) { continue }
+                $entryChannel = ([string](Get-PropValue $entry 'channel' '')).Trim().ToLowerInvariant()
+                if ($entryChannel -notin @('stable', 'insider')) { continue }
+
+                $docsMap[$entryDocsId] = [ordered]@{
+                    id          = $entryDocsId
+                    channel     = $entryChannel
+                    fpc         = [ordered]@{
+                        version = [string](Get-PropValue $fpcObj 'version' '')
+                        ref     = [string](Get-PropValue $fpcObj 'ref' '')
+                    }
+                    git         = Convert-IndexEntryGit -GitObj $gitObj
+                    builtAtUtc  = ConvertTo-IsoUtc (Get-PropValue $entry 'builtAtUtc' '')
+                    fileName    = [string](Get-PropValue $entry 'fileName' '')
+                    sizeBytes   = [int64](Get-PropValue $entry 'sizeBytes' 0)
+                    sha256      = [string](Get-PropValue $entry 'sha256' '')
+                    downloadUrl = [string](Get-PropValue $entry 'downloadUrl' '')
+                }
+            }
+            Write-Host "    Loaded $($sdkMap.Count) Compiler(s), $($targetMap.Count) Target Units, $($crossToolsMap.Count) Cross-Tools, $($sysrootMap.Count) Sysroot(s), $($docsMap.Count) Documentation from '$ReleaseTag'." -ForegroundColor Gray
         } catch {
             if ($RefreshNotesOnly.IsPresent) {
                 throw "Failed to parse existing index.json: $_"
@@ -464,7 +497,7 @@ try {
     }
 }
 
-if ($RefreshNotesOnly.IsPresent -and ($sdkMap.Count -eq 0) -and ($targetMap.Count -eq 0) -and ($crossToolsMap.Count -eq 0) -and ($sysrootMap.Count -eq 0)) {
+if ($RefreshNotesOnly.IsPresent -and ($sdkMap.Count -eq 0) -and ($targetMap.Count -eq 0) -and ($crossToolsMap.Count -eq 0) -and ($sysrootMap.Count -eq 0) -and ($docsMap.Count -eq 0)) {
     throw "Cannot refresh release notes: no existing index.json entries found for release '$ReleaseTag'."
 }
 
@@ -690,6 +723,59 @@ if (-not $RefreshNotesOnly.IsPresent) {
         }
         Write-Host " [+] Indexed Sysroot $manifestId ($manifestBase, target: $manifestTTrip, $([math]::Round($zip.Length / 1MB, 2)) MB)" -ForegroundColor Green
     }
+
+    foreach ($archiveItem in $docsArchives) {
+        $zip             = $archiveItem.Zip
+        $manifest        = $archiveItem.Manifest
+        $sha256          = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $manifestFpc     = Get-PropValue $manifest 'fpc' $null
+        $manifestGit     = Get-PropValue $manifest 'git' $null
+        $manifestDocsId  = [string](Get-PropValue $manifest 'id' '')
+        $manifestChannel = ([string](Get-PropValue $manifest 'channel' '')).Trim().ToLowerInvariant()
+        $manifestFpcVer  = [string](Get-PropValue $manifestFpc 'version' '')
+        $manifestFpcRef  = [string](Get-PropValue $manifestFpc 'ref' '')
+        $manifestBuiltAt = ConvertTo-IsoUtc (Get-PropValue $manifest 'builtAtUtc' '')
+
+        if ([string]::IsNullOrWhiteSpace($manifestDocsId)) {
+            throw "component.json in $($zip.Name) has no id."
+        }
+        if ([string]::IsNullOrWhiteSpace($manifestFpcVer)) {
+            throw "component.json in $($zip.Name) is missing fpc.version."
+        }
+
+        if ($docsMap.Contains($manifestDocsId)) {
+            $replacedFile = [string]$docsMap[$manifestDocsId].fileName
+            if (-not [string]::IsNullOrWhiteSpace($replacedFile) -and ($replacedFile -ne $zip.Name)) {
+                $supersededAssets.Add($replacedFile)
+            }
+            $docsMap.Remove($manifestDocsId)
+        }
+
+        $downloadUrl = if (-not [string]::IsNullOrWhiteSpace($Repository)) {
+            "https://github.com/$Repository/releases/download/$ReleaseTag/$($zip.Name)"
+        } else {
+            $zip.Name
+        }
+
+        $gitEntry = Convert-IndexEntryGit -GitObj $manifestGit
+        $docsMap[$manifestDocsId] = [ordered]@{
+            id          = $manifestDocsId
+            channel     = $manifestChannel
+            fpc         = [ordered]@{
+                version = $manifestFpcVer
+                ref     = $manifestFpcRef
+            }
+            git         = $gitEntry
+            builtAtUtc  = $manifestBuiltAt
+            fileName    = $zip.Name
+            sizeBytes   = [int64]$zip.Length
+            sha256      = $sha256
+            downloadUrl = $downloadUrl
+        }
+        Write-Host " [+] Indexed Documentation $manifestDocsId (FPC $manifestFpcVer, docs: $($gitEntry.ref) @ $($gitEntry.commitShort), $([math]::Round($zip.Length / 1MB, 2)) MB)" -ForegroundColor Green
+    }
+
+    Prune-BuildGroupMap -Map $docsMap -KeepCount $KeepBuilds -SupersededList $supersededAssets
 }
 
 # Never delete an asset that a remaining entry still downloads
@@ -710,6 +796,11 @@ foreach ($kept in $crossToolsMap.Values) {
     }
 }
 foreach ($kept in $sysrootMap.Values) {
+    if (-not [string]::IsNullOrWhiteSpace($kept.fileName)) {
+        $keptFileNames[$kept.fileName.ToLowerInvariant()] = $true
+    }
+}
+foreach ($kept in $docsMap.Values) {
     if (-not [string]::IsNullOrWhiteSpace($kept.fileName)) {
         $keptFileNames[$kept.fileName.ToLowerInvariant()] = $true
     }
@@ -747,6 +838,12 @@ $sortedSysroots = @(
         @{ Expression = { $_.target.triplet } }, `
         @{ Expression = { $_.id } }
 )
+$sortedDocs = @(
+    $docsMap.Values | Sort-Object `
+        @{ Expression = { $_.fpc.version } }, `
+        @{ Expression = { [string]$_.builtAtUtc }; Descending = $true }, `
+        @{ Expression = { $_.id } }
+)
 
 if ($needsAssetPublish) {
     $indexObj = [ordered]@{
@@ -757,6 +854,7 @@ if ($needsAssetPublish) {
         targetUnits   = $sortedTargets
         crossTools    = $sortedCrossTools
         sysroots      = $sortedSysroots
+        docs          = $sortedDocs
     }
 
     $indexParent = Split-Path -Parent $IndexOutputPath
@@ -765,7 +863,7 @@ if ($needsAssetPublish) {
     }
     $indexJson = ($indexObj | ConvertTo-Json -Depth 6) + "`n"
     [System.IO.File]::WriteAllText($IndexOutputPath, $indexJson, [System.Text.UTF8Encoding]::new($false))
-    Write-Host "    Wrote index.json ($($sortedSdks.Count) Compilers, $($sortedTargets.Count) Target Units, $($sortedCrossTools.Count) Cross-Tools, $($sortedSysroots.Count) Sysroots) -> $IndexOutputPath" -ForegroundColor Gray
+    Write-Host "    Wrote index.json ($($sortedSdks.Count) Compilers, $($sortedTargets.Count) Target Units, $($sortedCrossTools.Count) Cross-Tools, $($sortedSysroots.Count) Sysroots, $($sortedDocs.Count) Documentation) -> $IndexOutputPath" -ForegroundColor Gray
 }
 
 $formatNotesScript = Join-Path $ScriptRoot 'format-release-notes.ps1'
@@ -773,6 +871,7 @@ $formatNotesScript = Join-Path $ScriptRoot 'format-release-notes.ps1'
     -Compilers $sortedSdks `
     -CrossTools $sortedCrossTools `
     -Sysroots $sortedSysroots `
+    -Docs $sortedDocs `
     -Repository $Repository `
     -ReleaseTag $ReleaseTag `
     -VersionsPath $VersionsPath `
@@ -815,7 +914,7 @@ if ($viewExit -ne 0) {
 
 if ($needsAssetPublish) {
     $assetsToUpload = @()
-    foreach ($archiveItem in @($compilerArchives + $targetUnitsArchives + $crossToolsArchives + $sysrootArchives)) {
+    foreach ($archiveItem in @($compilerArchives + $targetUnitsArchives + $crossToolsArchives + $sysrootArchives + $docsArchives)) {
         $assetsToUpload += $archiveItem.Zip.FullName
     }
     $assetsToUpload += $IndexOutputPath

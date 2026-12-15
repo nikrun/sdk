@@ -56,6 +56,8 @@ jobs:
     outputs:
       has_targets: ${{ steps.set-matrix.outputs.has_targets }}
       matrix: ${{ steps.set-matrix.outputs.matrix }}
+      has_docs: ${{ steps.set-matrix.outputs.has_docs }}
+      docs_matrix: ${{ steps.set-matrix.outputs.docs_matrix }}
       has_linux_targets: ${{ steps.set-matrix.outputs.has_linux_targets }}
       linux_binutils_matrix: ${{ steps.set-matrix.outputs.linux_binutils_matrix }}
       linux_binutils_version: ${{ steps.set-matrix.outputs.linux_binutils_version }}
@@ -231,18 +233,67 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  build-fpc-docs:
+    name: "Documentation (${{ matrix.branch }} @ ${{ matrix.docs_short_commit }})"
+    needs: prepare-matrix
+    if: needs.prepare-matrix.outputs.has_docs == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare-matrix.outputs.docs_matrix) }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Build Documentation Archive
+        shell: pwsh
+        env:
+          MATRIX_BRANCH: ${{ matrix.branch }}
+          MATRIX_CHANNEL: ${{ matrix.channel }}
+          MATRIX_SOURCE_REPO_URL: ${{ matrix.source_repo_url }}
+          MATRIX_DOCS_REPO_URL: ${{ matrix.docs_repo_url }}
+          MATRIX_DOCS_REF: ${{ matrix.docs_ref }}
+          MATRIX_DOCS_COMMIT: ${{ matrix.docs_commit }}
+        run: |
+          $params = @{
+            Branch        = $env:MATRIX_BRANCH
+            Channel       = $env:MATRIX_CHANNEL
+            SourceRepoUrl = $env:MATRIX_SOURCE_REPO_URL
+            DocsRepoUrl   = $env:MATRIX_DOCS_REPO_URL
+            DocsRef       = $env:MATRIX_DOCS_REF
+            DocsCommit    = $env:MATRIX_DOCS_COMMIT
+          }
+
+          ./build-docs.ps1 @params
+
+      - name: Verify Built Documentation Archive
+        shell: pwsh
+        run: |
+          ./test-docs.ps1
+
+      - name: Upload Documentation Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nikrun-fpc-docs-${{ matrix.artifact_branch }}
+          path: dist/nikrun-fpc-docs-*.zip
+          if-no-files-found: error
+          retention-days: 1
+
   publish-sdk-release:
     name: "Publish Free Pascal SDK Release & index.json"
     needs:
       - prepare-matrix
       - build-fpc-sdk
+      - build-fpc-docs
     if: >-
       always() &&
       (
         (github.event_name == 'workflow_dispatch' && (inputs.refresh_notes_only == true || inputs.refresh_notes_only == 'true')) ||
         (
-          needs.prepare-matrix.outputs.has_targets == 'true' &&
+          (needs.prepare-matrix.outputs.has_targets == 'true' || needs.prepare-matrix.outputs.has_docs == 'true') &&
           needs.build-fpc-sdk.result != 'cancelled' &&
+          needs.build-fpc-docs.result != 'cancelled' &&
           (github.event_name == 'push' || github.event_name == 'schedule' || inputs.publish_release == true || inputs.publish_release == 'true')
         )
       )
@@ -251,12 +302,12 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Download Built Compiler & Target Units Artifacts
+      - name: Download Built SDK Component Artifacts
         if: github.event_name != 'workflow_dispatch' || (inputs.refresh_notes_only != true && inputs.refresh_notes_only != 'true')
         uses: actions/download-artifact@v4
         with:
           path: release-input
-          pattern: nikrun-fpc-sdk-*
+          pattern: nikrun-fpc-*
           merge-multiple: true
 
       - name: Generate index.json & Publish GitHub Release

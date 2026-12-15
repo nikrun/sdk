@@ -1,12 +1,14 @@
 {
   "schemaVersion": 2,
   "defaultRepository": "https://gitlab.com/freepascal.org/fpc/source.git",
+  "defaultDocsRepository": "https://gitlab.com/freepascal.org/fpc/documentation.git",
   "defaultBranch": "release_3_2_4",
   "branches": {
     "release_3_2_2": {
       "channel": "stable",
       "description": "Free Pascal 3.2.2 release tag",
       "gitRepo": "https://gitlab.com/freepascal.org/fpc/source.git",
+      "docsRef": "release_3_2_4",
       "binariesRepoUrl": "https://gitlab.com/freepascal.org/fpc/build/-/archive/release_3_2_2/build-release_3_2_2.tar.gz",
       "supportedTargets": [
         "x86_64-win64",
@@ -20,6 +22,7 @@
       "channel": "stable",
       "description": "Free Pascal 3.2.4 release tag",
       "gitRepo": "https://gitlab.com/freepascal.org/fpc/source.git",
+      "docsRef": "release_3_2_4",
       "binariesRepoUrl": "https://gitlab.com/freepascal.org/fpc/build/-/archive/release_3_2_4/build-release_3_2_4.tar.gz",
       "supportedTargets": [
         "x86_64-win64",
@@ -33,6 +36,7 @@
       "channel": "insider",
       "description": "Free Pascal 3.2 maintenance branch",
       "gitRepo": "https://gitlab.com/freepascal.org/fpc/source.git",
+      "docsRef": "release_3_2_4-branch",
       "binariesRepoUrl": "https://gitlab.com/freepascal.org/fpc/build/-/archive/fixes_3_2/build-fixes_3_2.tar.gz",
       "supportedTargets": [
         "x86_64-win64",
@@ -46,6 +50,7 @@
       "channel": "insider",
       "description": "Free Pascal 3.3 development branch",
       "gitRepo": "https://gitlab.com/tino-teuber/fpc-source.git",
+      "docsRef": "main",
       "binariesRepoUrl": "https://gitlab.com/freepascal.org/fpc/build/-/archive/main/build-main.tar.gz",
       "supportedTargets": [
         "x86_64-win64",

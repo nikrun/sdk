@@ -249,6 +249,57 @@ function New-FakeSysrootZip {
     return [PSCustomObject]@{ SysrootId = $sysId; FileName = "$sysId.zip"; Sha256 = $sha }
 }
 
+function New-FakeDocsZip {
+    param(
+        [string]$Dir,
+        [string]$FpcVersion,
+        [string]$Commit,
+        [string]$BuiltAtUtc,
+        [string]$FpcRef = 'main',
+        [string]$DocsRef = 'main',
+        [string]$Channel = 'insider'
+    )
+    $short  = $Commit.Substring(0, 8)
+    $docsId = "nikrun-fpc-docs-$FpcVersion-$short"
+    $manifest = [ordered]@{
+        schemaVersion = 1
+        kind          = 'docs'
+        id            = $docsId
+        channel       = $Channel
+        fpc           = [ordered]@{
+            version = $FpcVersion
+            ref     = $FpcRef
+        }
+        git           = [ordered]@{
+            repo        = 'https://gitlab.com/freepascal.org/fpc/documentation.git'
+            ref         = $DocsRef
+            commit      = $Commit
+            commitShort = $short
+            commitDate  = '2026-12-01T12:00:00Z'
+        }
+        builtAtUtc    = $BuiltAtUtc
+        paths         = [ordered]@{
+            xml      = 'xml'
+            examples = 'examples'
+            tex      = 'tex'
+            syntax   = 'syntax'
+            grammar  = 'ObjectPascal.ebnf'
+        }
+    }
+    $zipPath = Join-Path $Dir "$docsId.zip"
+    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+    $archive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $entry  = $archive.CreateEntry('component.json')
+        $writer = [System.IO.StreamWriter]::new($entry.Open(), [System.Text.UTF8Encoding]::new($false))
+        try { $writer.Write(($manifest | ConvertTo-Json -Depth 5)) } finally { $writer.Dispose() }
+    } finally {
+        $archive.Dispose()
+    }
+    $sha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    return [PSCustomObject]@{ DocsId = $docsId; FileName = "$docsId.zip"; Sha256 = $sha; Short = $short }
+}
+
 # Runs publish-release.ps1 -DryRun on InputDir, merging ExistingIndex; returns the raw and parsed index,
 # the notes and the script's host output.
 function Invoke-Publish {
@@ -281,6 +332,7 @@ function Invoke-Publish {
         TargetUnits   = @($parsed.targetUnits)
         CrossTools    = @($parsed.crossTools)
         Sysroots      = @($parsed.sysroots)
+        Docs          = @($parsed.docs)
         Notes         = [System.IO.File]::ReadAllText($notesPath)
         Output        = $output
     }
@@ -294,6 +346,11 @@ function Get-Entry {
 function Get-TargetEntry {
     param([object]$Run, [string]$TargetId)
     return @($Run.TargetUnits | Where-Object { $_.id -eq $TargetId })
+}
+
+function Get-DocsEntry {
+    param([object]$Run, [string]$DocsId)
+    return @($Run.Docs | Where-Object { $_.id -eq $DocsId })
 }
 
 # Raw text of a string field of one entry (pwsh 7 would turn dates into [DateTime] when parsing)
@@ -491,7 +548,7 @@ try {
     Write-Host '==> Run 7: index keys follow the SDK components contract' -ForegroundColor Cyan
     $run7Doc = $run6Persist.Raw | ConvertFrom-Json
     $run7Keys = @($run7Doc.PSObject.Properties.Name)
-    foreach ($key in 'compilers', 'targetUnits', 'crossTools', 'sysroots') {
+    foreach ($key in 'compilers', 'targetUnits', 'crossTools', 'sysroots', 'docs') {
         Assert-True ($run7Keys -contains $key) "index.json has top-level key '$key'"
     }
     foreach ($key in 'sdks', 'targets') {
@@ -573,6 +630,15 @@ try {
     $badChannel = [ordered]@{ schemaVersion = 1; kind = 'targetunits'; id = 'nikrun-fpc-target-3.2.4-66666666-x86_64-linux'; channel = 'nightly' }
     Test-PublishRejects -Name 'reject-bad-channel' -FileName 'nikrun-fpc-target-3.2.4-66666666-x86_64-linux.zip' -EntryName 'component.json' `
         -Manifest $badChannel -ExpectedMessage "invalid channel 'nightly'"
+    $docsWrongKind = [ordered]@{ schemaVersion = 1; kind = 'compiler'; id = 'nikrun-fpc-docs-3.3.1-77777777'; channel = 'insider' }
+    Test-PublishRejects -Name 'reject-docs-wrong-kind' -FileName 'nikrun-fpc-docs-3.3.1-77777777.zip' -EntryName 'component.json' `
+        -Manifest $docsWrongKind -ExpectedMessage 'describes Compiler, expected Documentation'
+    $docsNoChannel = [ordered]@{ schemaVersion = 1; kind = 'docs'; id = 'nikrun-fpc-docs-3.3.1-88888888' }
+    Test-PublishRejects -Name 'reject-docs-no-channel' -FileName 'nikrun-fpc-docs-3.3.1-88888888.zip' -EntryName 'component.json' `
+        -Manifest $docsNoChannel -ExpectedMessage 'has no channel'
+    $docsBadChannel = [ordered]@{ schemaVersion = 1; kind = 'docs'; id = 'nikrun-fpc-docs-3.3.1-99999999'; channel = 'nightly' }
+    Test-PublishRejects -Name 'reject-docs-bad-channel' -FileName 'nikrun-fpc-docs-3.3.1-99999999.zip' -EntryName 'component.json' `
+        -Manifest $docsBadChannel -ExpectedMessage "invalid channel 'nightly'"
 
     Write-Host '==> Run 11: resolve-matrix.ps1 checks compilers and targetUnits (no fallback to old keys)' -ForegroundColor Cyan
     $resolveScript = Join-Path $PSScriptRoot 'resolve-matrix.ps1'
@@ -615,6 +681,92 @@ try {
     $resOldKeys = & $resolveScript -Branch $commit11 -VersionsPath $versions11 -ExistingIndexPath $oldResolveIndex -PassThru
     Assert-Equal $true $resOldKeys.HasTargets 'resolve-matrix queues build when existing index uses old keys'
     Assert-Equal 1 $resOldKeys.TargetsCount 'resolve-matrix queues the missing target without old-key fallback'
+    Assert-Equal $false $resOldKeys.HasDocs 'resolve-matrix sets HasDocs=false when no docs repository is configured'
+
+    Write-Host '==> Run 12: Documentation (kind: docs) indexing, pruning, replacement, and resolve-matrix check' -ForegroundColor Cyan
+    $in12a = New-InputDir 'in12a'
+    $docA  = New-FakeDocsZip -Dir $in12a -FpcVersion '3.3.1' -Commit (New-Commit 'a') -FpcRef 'main' -DocsRef 'main' -Channel 'insider' -BuiltAtUtc '2026-12-10T01:00:00Z'
+    $docB  = New-FakeDocsZip -Dir $in12a -FpcVersion '3.3.1' -Commit (New-Commit 'b') -FpcRef 'main' -DocsRef 'main' -Channel 'insider' -BuiltAtUtc '2026-12-11T01:00:00Z'
+    $run12a = Invoke-Publish -Name 'run12a' -InputDir $in12a
+    Assert-Equal 2 $run12a.Docs.Count 'run 12a indexes both Documentation archives'
+    Assert-Equal 'insider' (Get-DocsEntry $run12a $docA.DocsId)[0].channel 'run 12a records channel on Documentation entry'
+    Assert-Equal 'main' (Get-DocsEntry $run12a $docA.DocsId)[0].fpc.ref 'run 12a records fpc.ref on Documentation entry'
+    Assert-Equal "$($UrlPrefix)$($docA.FileName)" (Get-DocsEntry $run12a $docA.DocsId)[0].downloadUrl 'run 12a download URL names Documentation archive'
+    Assert-Equal $docA.Sha256 (Get-DocsEntry $run12a $docA.DocsId)[0].sha256 'run 12a computes sha256 of Documentation archive'
+    Assert-True ($run12a.Notes -match '\*\*2\*\* Documentation archive') 'run 12a notes summarize indexed Documentation archives'
+
+    $in12b = New-InputDir 'in12b'
+    $docC  = New-FakeDocsZip -Dir $in12b -FpcVersion '3.3.1' -Commit (New-Commit 'c') -FpcRef 'main' -DocsRef 'main' -Channel 'insider' -BuiltAtUtc '2026-12-12T01:00:00Z'
+    $run12b = Invoke-Publish -Name 'run12b' -InputDir $in12b -ExistingIndex $run12a.Path -KeepBuilds 2
+    Assert-Equal 0 @(Get-DocsEntry $run12b $docA.DocsId).Count 'run 12b prunes oldest Documentation build'
+    Assert-Equal 1 @(Get-DocsEntry $run12b $docB.DocsId).Count 'run 12b keeps second newest Documentation build'
+    Assert-Equal 1 @(Get-DocsEntry $run12b $docC.DocsId).Count 'run 12b adds newest Documentation build'
+    Assert-True ($run12b.Output.Contains($docA.FileName)) 'run 12b reports pruned Documentation archive for deletion'
+
+    $in12c = New-InputDir 'in12c'
+    $docC2 = New-FakeDocsZip -Dir $in12c -FpcVersion '3.3.1' -Commit (New-Commit 'c') -FpcRef 'main' -DocsRef 'main' -Channel 'insider' -BuiltAtUtc '2026-12-12T09:00:00Z'
+    $run12c = Invoke-Publish -Name 'run12c' -InputDir $in12c -ExistingIndex $run12b.Path
+    Assert-Equal 2 $run12c.Docs.Count 'run 12c rebuild of same Documentation commit does not duplicate entry'
+    Assert-Equal '2026-12-12T09:00:00Z' (Get-RawField $run12c $docC.DocsId 'builtAtUtc') 'run 12c updates builtAtUtc on rebuild'
+    Assert-Equal $docC2.Sha256 (Get-RawField $run12c $docC.DocsId 'sha256') 'run 12c updates sha256 on rebuild'
+
+    $commit12Src  = New-Commit '8'
+    $commit12Doc  = New-Commit 'd'
+    $commit12Doc2 = New-Commit 'e'
+    $versions12   = Join-Path $script:WorkDir 'versions-run12.json'
+    $versions12Obj = [ordered]@{
+        schemaVersion         = 2
+        defaultRepository     = 'https://example.invalid/fpc/source.git'
+        defaultDocsRepository = 'https://example.invalid/fpc/documentation.git'
+        defaultBranch         = $commit12Src
+        branches              = [ordered]@{
+            $commit12Src = [ordered]@{
+                channel          = 'stable'
+                docsRef          = $commit12Doc
+                supportedTargets = @('x86_64-linux')
+            }
+        }
+        bootstrapPackages     = [ordered]@{
+            linuxBinutils = [ordered]@{
+                version = '2.45.1'
+                sha512  = ('ab' * 64)
+            }
+        }
+        targetRunners         = [ordered]@{
+            'x86_64-linux' = 'ubuntu-24.04'
+        }
+    }
+    [System.IO.File]::WriteAllText($versions12, ($versions12Obj | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
+    $in12Idx = New-InputDir 'in12idx'
+    $null = New-FakeSdkZip -Dir $in12Idx -FpcVersion '3.2.4' -Commit $commit12Src -GitRef $commit12Src -Channel 'stable' -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-12T02:00:00Z'
+    $null = New-FakeTargetZip -Dir $in12Idx -FpcVersion '3.2.4' -Commit $commit12Src -GitRef $commit12Src -Channel 'stable' -Triplet 'x86_64-linux' -BuiltAtUtc '2026-12-12T02:00:00Z'
+    $null = New-FakeDocsZip -Dir $in12Idx -FpcVersion '3.2.4' -Commit $commit12Doc -FpcRef $commit12Src -DocsRef $commit12Doc -Channel 'stable' -BuiltAtUtc '2026-12-12T02:00:00Z'
+    $run12Idx = Invoke-Publish -Name 'run12idx' -InputDir $in12Idx
+    $resDocsCurrent = & $resolveScript -Branch $commit12Src -VersionsPath $versions12 -ExistingIndexPath $run12Idx.Path -PassThru
+    Assert-Equal $false $resDocsCurrent.HasTargets 'resolve-matrix skips targets when Compiler and Target Units are up-to-date'
+    Assert-Equal $false $resDocsCurrent.HasDocs 'resolve-matrix skips docs when Documentation entry is up-to-date'
+
+    $versions12bObj = [ordered]@{
+        schemaVersion         = 2
+        defaultRepository     = 'https://example.invalid/fpc/source.git'
+        defaultDocsRepository = 'https://example.invalid/fpc/documentation.git'
+        defaultBranch         = $commit12Src
+        branches              = [ordered]@{
+            $commit12Src = [ordered]@{
+                channel          = 'stable'
+                docsRef          = $commit12Doc2
+                supportedTargets = @('x86_64-linux')
+            }
+        }
+        bootstrapPackages     = $versions12Obj.bootstrapPackages
+        targetRunners         = $versions12Obj.targetRunners
+    }
+    $versions12b = Join-Path $script:WorkDir 'versions-run12b.json'
+    [System.IO.File]::WriteAllText($versions12b, ($versions12bObj | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
+    $resDocsStale = & $resolveScript -Branch $commit12Src -VersionsPath $versions12b -ExistingIndexPath $run12Idx.Path -PassThru
+    Assert-Equal $false $resDocsStale.HasTargets 'resolve-matrix still skips targets when only docs commit changed'
+    Assert-Equal $true $resDocsStale.HasDocs 'resolve-matrix queues docs build when Documentation commit changed'
+    Assert-Equal 1 $resDocsStale.DocsCount 'resolve-matrix queues exactly one docs entry'
 } finally {
     if ($null -eq $prevStepSummary) {
         Remove-Item Env:GITHUB_STEP_SUMMARY -ErrorAction SilentlyContinue
