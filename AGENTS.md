@@ -2,7 +2,7 @@
 
 **Nikrun** is a zero-config, user-scope toolchain for **Free Pascal & Object Pascal**. This repository (`nikrun/sdk`) contains the portable Free Pascal SDK build pipeline, `versions.json`, the `component.json` and `index.json` schemas, and the nightly GitHub Releases (`latest`). The CLI that consumes them is `nikrun/cli`; all repositories are listed at https://github.com/nikrun.
 
-> *(Local multi-repo workspace)* Consult **`../internal-notes/messaging.md`** when present locally for binding terminology (`Free Pascal` always with a space, **Nikrun** vs. **`nik`**) and the uniform README blueprint.
+> Canonical end-user SDK and `component.json` documentation lives at **[nikrun.dev/docs/sdks](https://nikrun.dev/docs/sdks)** and **[nikrun.dev/docs/reference/manifest](https://nikrun.dev/docs/reference/manifest)** ([`nikrun/web` `src/docs/`](https://github.com/nikrun/web/tree/main/src/docs)). Keep [`README.md`](./README.md) focused on the SDK build pipeline and contributor workflows rather than duplicating end-user `nik sdk` tutorials.
 
 ---
 
@@ -20,7 +20,7 @@
 
 ## Core Engineering Rules
 
-- **Terminology:** Follow the binding rules in `../AGENTS.md` and `../internal-notes/messaging.md` when present locally. In short: **Nikrun** (prose, no backticks) = the ecosystem, **`nik`** (lowercase, backticks) = the CLI binary, **Free Pascal** (always with a space). Use the component labels **Compiler**, **Target Units**, **Cross-Tools**, **Sysroot**, and **Documentation** (never `Host SDK`, `Target Units Pack`, `Cross-Tools Pack`, `Target Sysroot Pack`, or `pack`). Keep technical identifiers (`~/.nikrun`, `NIKRUN_HOME`, `nik.yaml`, `nik.lock`, `nikrun.nikrun`) in exact lowercase.
+- **Terminology:** **Nikrun** (capitalized prose, no backticks) = the ecosystem; **`nik`** (lowercase, backticks) = the CLI binary; **Free Pascal** (always with a space). Use the component labels **Compiler**, **Target Units**, **Cross-Tools**, **Sysroot**, and **Documentation** (never `Host SDK`, `Target Units Pack`, `Cross-Tools Pack`, `Target Sysroot Pack`, or `pack`). Keep technical identifiers (`~/.nikrun`, `NIKRUN_HOME`, `nik.yaml`, `nik.lock`, `nikrun.nikrun`, `nikrun.dev`) in exact lowercase.
 - **Clean-Room Supply Chain:** Bootstrap strictly from official Free Pascal releases/sources, GNU Binutils tarballs (SHA-512 verified), and Debian mirror packages (SHA-256 verified) configured in `versions.json`; never depend on unverified third-party binaries.
 - **Pre-Production Schema Policy:** Nikrun is not yet in production use. Do not add backwards-compatibility fallbacks or dual-format support for retired manifest filenames, `kind` strings, or `index.json` keys; update `nikrun/sdk` and `nikrun/cli` (`src/nik.sdk/`) cleanly in lockstep.
 - **Cross-Platform Parity:** Support `win64`, `linux`, and `darwin` (`x86_64` and `aarch64`) cleanly in PowerShell (`pwsh` 7+ on Linux/macOS and Windows PowerShell 5.1 / `pwsh` on Windows) and POSIX/Bash scripts (`scripts/*.sh`).
