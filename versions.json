@@ -49,7 +49,7 @@
     "main": {
       "channel": "insider",
       "description": "Free Pascal 3.3 development branch",
-      "gitRepo": "https://gitlab.com/tino-teuber/fpc-source.git",
+      "gitRepo": "https://gitlab.com/freepascal.org/fpc/source.git",
       "docsRef": "main",
       "binariesRepoUrl": "https://gitlab.com/freepascal.org/fpc/build/-/archive/main/build-main.tar.gz",
       "supportedTargets": [
