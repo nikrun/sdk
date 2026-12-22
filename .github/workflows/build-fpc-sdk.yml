@@ -64,7 +64,7 @@ jobs:
       linux_binutils_sha_short: ${{ steps.set-matrix.outputs.linux_binutils_sha_short }}
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Test index.json Merge
         shell: pwsh
@@ -104,11 +104,11 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Restore Cached Static Linux Binutils
         id: cache-binutils
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .work/linux-binutils-out
           key: linux-binutils-v1-${{ needs.prepare-matrix.outputs.linux_binutils_version }}-${{ needs.prepare-matrix.outputs.linux_binutils_sha_short }}-${{ matrix.target_cpu }}-${{ matrix.target_os }}
@@ -155,7 +155,7 @@ jobs:
           }
 
       - name: Upload Static Linux Binutils Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-binutils-${{ matrix.target_cpu }}-${{ matrix.target_os }}
           path: .work/linux-binutils-out/*
@@ -167,7 +167,7 @@ jobs:
     needs:
       - prepare-matrix
       - build-linux-binutils
-    if: ${{ always() && needs.prepare-matrix.result == 'success' && needs.prepare-matrix.outputs.has_targets == 'true' && (needs.build-linux-binutils.result == 'success' || needs.build-linux-binutils.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.prepare-matrix.result == 'success' && needs.prepare-matrix.outputs.has_targets == 'true' && (needs.build-linux-binutils.result == 'success' || needs.build-linux-binutils.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -175,11 +175,11 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download Static Linux Binutils Artifact
         if: matrix.target_os == 'linux'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: linux-binutils-${{ matrix.target_cpu }}-${{ matrix.target_os }}
           path: .work/prebuilt-linux-binutils
@@ -224,7 +224,7 @@ jobs:
           ./test.ps1
 
       - name: Upload Compiler & Target Units Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nikrun-fpc-sdk-${{ matrix.artifact_branch }}-${{ matrix.target_cpu }}-${{ matrix.target_os }}
           path: |
@@ -244,7 +244,7 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build Documentation Archive
         shell: pwsh
@@ -273,7 +273,7 @@ jobs:
           ./test-docs.ps1
 
       - name: Upload Documentation Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nikrun-fpc-docs-${{ matrix.artifact_branch }}
           path: dist/nikrun-fpc-docs-*.zip
@@ -287,24 +287,25 @@ jobs:
       - build-fpc-sdk
       - build-fpc-docs
     if: >-
-      always() &&
+      !cancelled() &&
       (
         (github.event_name == 'workflow_dispatch' && (inputs.refresh_notes_only == true || inputs.refresh_notes_only == 'true')) ||
         (
+          needs.prepare-matrix.result == 'success' &&
           (needs.prepare-matrix.outputs.has_targets == 'true' || needs.prepare-matrix.outputs.has_docs == 'true') &&
-          needs.build-fpc-sdk.result != 'cancelled' &&
-          needs.build-fpc-docs.result != 'cancelled' &&
+          (needs.build-fpc-sdk.result == 'success' || needs.build-fpc-sdk.result == 'skipped') &&
+          (needs.build-fpc-docs.result == 'success' || needs.build-fpc-docs.result == 'skipped') &&
           (github.event_name == 'push' || github.event_name == 'schedule' || inputs.publish_release == true || inputs.publish_release == 'true')
         )
       )
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download Built SDK Component Artifacts
         if: github.event_name != 'workflow_dispatch' || (inputs.refresh_notes_only != true && inputs.refresh_notes_only != 'true')
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-input
           pattern: nikrun-fpc-*

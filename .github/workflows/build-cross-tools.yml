@@ -28,7 +28,7 @@ jobs:
           - aarch64-linux
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build Debian 11 (glibc 2.31) Sysroot
         shell: bash
@@ -42,7 +42,7 @@ jobs:
             --work-dir .work/sysroot
 
       - name: Upload Sysroot Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sysroot-${{ matrix.target_triplet }}
           path: dist/nikrun-sysroot-*.zip
@@ -76,7 +76,7 @@ jobs:
             kind: darwin
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build GNU Binutils Cross-Tools
         shell: bash
@@ -122,7 +122,7 @@ jobs:
             ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 
       - name: Upload Cross-Tools Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cross-tools-${{ matrix.host_triplet }}
           path: dist/nikrun-cross-tools-*.zip
@@ -132,14 +132,14 @@ jobs:
   publish:
     name: "Publish Cross-Tools & Sysroots to Release"
     needs: [build-linux-sysroots, build-linux-cross-tools]
-    if: ${{ inputs.publish_release == true }}
+    if: ${{ inputs.publish_release == true || inputs.publish_release == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download Built Artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-input
           merge-multiple: true
